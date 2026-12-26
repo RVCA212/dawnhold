@@ -10,13 +10,12 @@ import chop2Sound from '../assets/chop2.wav';
 import denySound from '../assets/deny.wav';
 import eraSound from '../assets/era.wav';
 import fallSound from '../assets/fall.wav';
-import forageSound from '../assets/forage.wav';
 import hammer1Sound from '../assets/hammer1.wav';
 import hammer2Sound from '../assets/hammer2.wav';
 import hitSound from '../assets/hit.wav';
 import hoovesSound from '../assets/hooves.wav';
-import humSound from '../assets/hum.wav';
-import laughSound from '../assets/laugh.wav';
+import humSound from '../assets/hum.m4a';
+import laughSound from '../assets/laugh.m4a';
 import loseSound from '../assets/lose.wav';
 import marchSound from '../assets/march.wav';
 import orderSound from '../assets/order.wav';
@@ -28,8 +27,8 @@ import selectSound from '../assets/select.wav';
 import shotSound from '../assets/shot.wav';
 import shout1Sound from '../assets/shout1.wav';
 import shout2Sound from '../assets/shout2.wav';
-import talk1Sound from '../assets/talk1.wav';
-import talk2Sound from '../assets/talk2.wav';
+import talk1Sound from '../assets/talk1.m4a';
+import talk2Sound from '../assets/talk2.m4a';
 import themeMusic from '../assets/theme.m4a';
 import upgradeSound from '../assets/upgrade.wav';
 import winSound from '../assets/win.wav';
@@ -84,10 +83,9 @@ function playCue(cue: Cue): void {
 
 /** The noises of the people on the map. One of the sounds is picked each time. They stay under the cues. */
 const NOISES: Record<Noise, { sounds: readonly number[]; volume: number }> = {
-  chop: { sounds: [chop1Sound, chop2Sound], volume: 0.3 },
-  pick: { sounds: [pick1Sound, pick2Sound], volume: 0.2 },
+  chop: { sounds: [chop1Sound, chop2Sound], volume: 0.08 },
+  pick: { sounds: [pick1Sound, pick2Sound], volume: 0.06 },
   hammer: { sounds: [hammer1Sound, hammer2Sound], volume: 0.28 },
-  forage: { sounds: [forageSound], volume: 0.22 },
   march: { sounds: [marchSound], volume: 0.22 },
   hooves: { sounds: [hoovesSound], volume: 0.3 },
   talk: { sounds: [talk1Sound, talk2Sound, laughSound, humSound], volume: 0.25 },

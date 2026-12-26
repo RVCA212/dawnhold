@@ -41,7 +41,7 @@ describe('the noises of the people', () => {
     const world = flatWorld();
     const settler = settlersOf(world, 0)[0]!;
     settler.action = 'work';
-    for (const [resource, noise] of [['wood', 'chop'], ['ore', 'pick'], ['food', 'forage']] as const) {
+    for (const [resource, noise] of [['wood', 'chop'], ['ore', 'pick'], ['food', null]] as const) {
       settler.order = { kind: 'gather', resource, tile: 0, fieldId: 0, phase: 'work' };
       expect(noiseOf(settler)).toBe(noise);
     }
@@ -54,17 +54,15 @@ describe('the noises of the people', () => {
     expect(noiseOf(rider)).toBe('hooves');
   });
 
-  it('chops when the axe lands, once for each swing', () => {
-    const chops = hear(withWoodcutters(1), 8).filter(({ noise }) => noise === 'chop');
-    expect(chops.length).toBeGreaterThan(3);
-    // A settler swings 1.1 times a second.
-    const gap = chops[2]!.time - chops[1]!.time;
-    expect(Math.abs(gap - 1 / 1.1)).toBeLessThan(2 * FRAME);
-  });
-
-  it('does not turn a crowd into one long noise', () => {
-    const chops = hear(withWoodcutters(3), 10).filter(({ noise }) => noise === 'chop');
-    chops.slice(1).forEach(({ time }, i) => expect(time - chops[i]!.time).toBeGreaterThan(0.45));
+  it('chops only now and then, at the moment an axe lands', () => {
+    const world = withWoodcutters(3);
+    const chops = hear(world, 60).filter(({ noise }) => noise === 'chop');
+    expect(chops.length).toBeGreaterThanOrEqual(2);
+    expect(chops.length).toBeLessThanOrEqual(3);
+    for (const { time } of chops) {
+      const landed = settlersOf(world, 0).some((unit) => (time * 1.1 + unit.id * 0.37) % 1 < 1.1 * FRAME + 1e-6);
+      expect(landed).toBe(true);
+    }
   });
 
   it('lets settlers without work talk now and then, but not at once', () => {

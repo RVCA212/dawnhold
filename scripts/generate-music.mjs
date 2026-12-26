@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * Generates the music of Dawnhold and the noises its people make. The results
- * are committed; run this again only to change them. It needs ffmpeg:
+ * are committed; run this again only to change them. It needs a Mac with ffmpeg,
+ * for the AAC encoder of macOS:
  *
  *   node scripts/generate-music.mjs
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { wav } from './lib/raster.mjs';
@@ -261,7 +261,9 @@ const NOISE_RATE = 22050;
 function saveNoise(name, seconds, voice, level = 0.7) {
   const samples = Array.from({ length: Math.floor(seconds * NOISE_RATE) }, (_, i) => voice(i / NOISE_RATE) * Math.min(1, (seconds - i / NOISE_RATE) / 0.02));
   const peak = samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
-  save(name, wav(seconds, (t) => (samples[Math.round(t * NOISE_RATE)] / peak) * level));
+  const sound = wav(seconds, (t) => (samples[Math.round(t * NOISE_RATE)] / peak) * level);
+  if (name.endsWith('.wav')) save(name, sound);
+  else encode(name, sound, 'wav', [], ['-b:a', '32k']);
 }
 
 function save(name, buffer) {
@@ -269,21 +271,18 @@ function save(name, buffer) {
   console.log(`assets/${name}  ${(buffer.length / 1024).toFixed(1)} KB`);
 }
 
+/** Saves a longer sound as AAC, which is much smaller. */
+function encode(name, sound, format, input, output) {
+  const file = path.join(assets, name);
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', format, ...input, '-i', '-', '-c:a', 'aac_at', ...output, '-fflags', '+bitexact', '-flags:a', '+bitexact', '-movflags', '+faststart', file], { input: sound });
+  console.log(`assets/${name}  ${(statSync(file).size / 1024).toFixed(1)} KB`);
+}
+
 /** A tool that hits something: a click, and the tones that what it hits rings with, as [frequency, seconds, volume]. */
 function knock(seed, tones, click, clickAt) {
   const noise = steadyNoise(seed);
   const filter = bandPass(NOISE_RATE);
   return (t) => tones.reduce((sum, [f, decay, volume]) => sum + Math.sin(TAU * f * t) * Math.exp(-t / decay) * volume, filter(noise(), clickAt, 0.9) * Math.exp(-t / 0.012) * click);
-}
-
-/** Hands in leaves, or a sickle in grain: short strokes of soft noise. */
-function rustle(seed, strokes) {
-  const noise = steadyNoise(seed);
-  const filter = bandPass(NOISE_RATE);
-  return (t) => {
-    const loud = strokes.reduce((sum, [at, width, volume]) => sum + volume * Math.exp(-(((t - at) / width) ** 2)), 0);
-    return filter(noise(), 3200 + 900 * Math.sin(TAU * 7 * t), 0.8) * loud * (0.75 + 0.25 * noise());
-  };
 }
 
 /** Feet or hooves: dull steps at the given moments, as [time, frequency, volume]. */
@@ -345,24 +344,14 @@ saveNoise('pick1.wav', 0.4, knock(23, [[2350, 0.07, 0.4], [3710, 0.045, 0.25], [
 saveNoise('pick2.wav', 0.4, knock(24, [[2130, 0.07, 0.4], [3420, 0.045, 0.25], [4890, 0.03, 0.15], [240, 0.02, 0.5]], 1.3, 2500), 0.6);
 saveNoise('hammer1.wav', 0.2, knock(25, [[330, 0.028, 0.8], [720, 0.02, 0.5], [1480, 0.012, 0.3]], 1.1, 2300));
 saveNoise('hammer2.wav', 0.2, knock(26, [[365, 0.028, 0.8], [790, 0.02, 0.5], [1610, 0.012, 0.3]], 1.1, 2500));
-saveNoise('forage.wav', 0.42, rustle(27, [[0.08, 0.035, 1], [0.21, 0.05, 0.7], [0.31, 0.03, 0.45]]), 0.5);
 saveNoise('march.wav', 0.5, steps(28, [[0, 95, 1], [0.03, 110, 0.5], [0.25, 88, 0.9], [0.29, 104, 0.45]]), 0.6);
 saveNoise('hooves.wav', 0.5, steps(29, [[0, 170, 0.8], [0.09, 205, 0.7], [0.18, 150, 1], [0.34, 180, 0.5]]), 0.6);
-saveNoise('talk1.wav', 1.15, speech(31, [[0, 0.16, 'e', 128, 138, 0.8], [0.19, 0.12, 'o', 140, 132, 0.7], [0.34, 0.2, 'a', 134, 150, 1], [0.62, 0.13, 'i', 126, 122, 0.7], [0.78, 0.3, 'o', 122, 98, 0.8]]));
-saveNoise('talk2.wav', 1.05, speech(32, [[0, 0.14, 'a', 215, 228, 0.9], [0.17, 0.11, 'i', 232, 224, 0.7], [0.31, 0.13, 'e', 220, 210, 0.8], [0.52, 0.14, 'u', 205, 218, 0.7], [0.7, 0.3, 'a', 222, 262, 0.9]], WOMAN));
-saveNoise('laugh.wav', 1, speech(33, [0, 1, 2, 3, 4].map((n) => [0.17 * n, 0.12, 'a', 185 - 14 * n, 165 - 14 * n, 1 - 0.14 * n, 0.35])));
+saveNoise('talk1.m4a', 1.15, speech(31, [[0, 0.16, 'e', 128, 138, 0.8], [0.19, 0.12, 'o', 140, 132, 0.7], [0.34, 0.2, 'a', 134, 150, 1], [0.62, 0.13, 'i', 126, 122, 0.7], [0.78, 0.3, 'o', 122, 98, 0.8]]));
+saveNoise('talk2.m4a', 1.05, speech(32, [[0, 0.14, 'a', 215, 228, 0.9], [0.17, 0.11, 'i', 232, 224, 0.7], [0.31, 0.13, 'e', 220, 210, 0.8], [0.52, 0.14, 'u', 205, 218, 0.7], [0.7, 0.3, 'a', 222, 262, 0.9]], WOMAN));
+saveNoise('laugh.m4a', 1, speech(33, [0, 1, 2, 3, 4].map((n) => [0.17 * n, 0.12, 'a', 185 - 14 * n, 165 - 14 * n, 1 - 0.14 * n, 0.35])));
 // What the flute plays in the theme, two octaves down.
-saveNoise('hum.wav', 2.7, speech(34, [['A3', 0, 0.6], ['D4', 0.65, 0.92], ['E4', 1.6, 0.3], ['D4', 1.95, 0.7]].map(([note, at, length]) => [at, length, 'm', pitch(note) / 2, pitch(note) / 2, 0.9, 0.03])));
+saveNoise('hum.m4a', 2.7, speech(34, [['A3', 0, 0.6], ['D4', 0.65, 0.92], ['E4', 1.6, 0.3], ['D4', 1.95, 0.7]].map(([note, at, length]) => [at, length, 'm', pitch(note) / 2, pitch(note) / 2, 0.9, 0.03])));
 saveNoise('shout1.wav', 0.42, speech(35, [[0, 0.09, 'e', 170, 215, 0.8, 0.2], [0.09, 0.3, 'a', 220, 150, 1, 0.3]]));
 saveNoise('shout2.wav', 0.34, speech(36, [[0, 0.31, 'o', 205, 128, 1, 0.35]]));
 
-const work = mkdtempSync(path.join(tmpdir(), 'dawnhold-music-'));
-try {
-  const raw = path.join(work, 'theme.f32');
-  const file = path.join(assets, 'theme.m4a');
-  writeFileSync(raw, renderTheme());
-  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(RATE), '-ac', '2', '-i', raw, '-c:a', 'aac', '-b:a', '112k', '-fflags', '+bitexact', '-flags:a', '+bitexact', '-movflags', '+faststart', file]);
-  console.log(`assets/theme.m4a  ${(statSync(file).size / 1024).toFixed(1)} KB`);
-} finally {
-  rmSync(work, { recursive: true });
-}
+encode('theme.m4a', renderTheme(), 'f32le', ['-ar', String(RATE), '-ac', '2'], ['-ar', '32000', '-b:a', '48k']);

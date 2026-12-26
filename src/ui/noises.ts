@@ -11,17 +11,17 @@ import { motionTurns } from '../draw/models';
 import type { Unit } from '../sim/world';
 import { onScreen, sees, type Session } from './session';
 
-export type Noise = 'chop' | 'pick' | 'hammer' | 'forage' | 'march' | 'hooves' | 'talk' | 'shout';
+export type Noise = 'chop' | 'pick' | 'hammer' | 'march' | 'hooves' | 'talk' | 'shout';
 
 /**
  * The shortest and the longest time between two noises of a kind, in seconds,
  * so that a crowd is not one long noise.
  */
 const GAPS: Record<Noise, readonly [number, number]> = {
-  chop: [0.3, 0.7],
-  pick: [0.35, 0.8],
+  // Settlers cut wood and mine all the time: only a stroke now and then is heard.
+  chop: [12, 30],
+  pick: [12, 30],
   hammer: [0.25, 0.6],
-  forage: [0.8, 1.8],
   march: [0.45, 0.6],
   hooves: [0.45, 0.6],
   talk: [7, 16],
@@ -45,7 +45,7 @@ export function noiseOf(unit: Unit): Noise | null {
   switch (unit.action) {
     case 'work':
       if (unit.order.kind !== 'gather') return 'hammer';
-      return unit.order.resource === 'wood' ? 'chop' : unit.order.resource === 'ore' ? 'pick' : 'forage';
+      return unit.order.resource === 'wood' ? 'chop' : unit.order.resource === 'ore' ? 'pick' : null;
     case 'walk':
       return unit.type === 'rider' ? 'hooves' : unit.type === 'settler' ? null : 'march';
     case 'fight':
