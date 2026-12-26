@@ -38,4 +38,5 @@ npm run build       # the pack, in .wylnn/
 - `src/draw/`: the map, buildings and figures, drawn with Skia.
 - `src/ui/`: the title screen, the panels on top of the map, gestures and the running match.
 - `test/`: unit tests.
-- `scripts/generate-artwork.mjs`: makes the images and sounds in `assets/`.
+- `scripts/generate-artwork.mjs`: makes the images and the sounds of the cues in `assets/`.
+- `scripts/generate-music.mjs`: makes the music and the noises of the people. It needs ffmpeg.

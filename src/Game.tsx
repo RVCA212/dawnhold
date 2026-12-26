@@ -5,16 +5,32 @@ import { audio, haptics, onPause, storage, useGameLoop, usePersistentState, useS
 import alarmSound from '../assets/alarm.wav';
 import attackSound from '../assets/attack.wav';
 import builtSound from '../assets/built.wav';
+import chop1Sound from '../assets/chop1.wav';
+import chop2Sound from '../assets/chop2.wav';
 import denySound from '../assets/deny.wav';
 import eraSound from '../assets/era.wav';
 import fallSound from '../assets/fall.wav';
+import forageSound from '../assets/forage.wav';
+import hammer1Sound from '../assets/hammer1.wav';
+import hammer2Sound from '../assets/hammer2.wav';
 import hitSound from '../assets/hit.wav';
+import hoovesSound from '../assets/hooves.wav';
+import humSound from '../assets/hum.wav';
+import laughSound from '../assets/laugh.wav';
 import loseSound from '../assets/lose.wav';
+import marchSound from '../assets/march.wav';
 import orderSound from '../assets/order.wav';
+import pick1Sound from '../assets/pick1.wav';
+import pick2Sound from '../assets/pick2.wav';
 import placeSound from '../assets/place.wav';
 import readySound from '../assets/ready.wav';
 import selectSound from '../assets/select.wav';
 import shotSound from '../assets/shot.wav';
+import shout1Sound from '../assets/shout1.wav';
+import shout2Sound from '../assets/shout2.wav';
+import talk1Sound from '../assets/talk1.wav';
+import talk2Sound from '../assets/talk2.wav';
+import themeMusic from '../assets/theme.m4a';
 import upgradeSound from '../assets/upgrade.wav';
 import winSound from '../assets/win.wav';
 import { createBrushes, type Brushes } from './draw/brushes';
@@ -27,6 +43,7 @@ import { createWorld, type World } from './sim/world';
 import { createRecognizer, type Touch } from './ui/gestures';
 import { Hud } from './ui/Hud';
 import { buildHud, type HudModel } from './ui/hudModel';
+import { createListener, listen, type Noise } from './ui/noises';
 import { act, advance, createSession, handleGesture, layout, type Action, type Cue, type Rect, type Session } from './ui/session';
 import { Result, Title, type Opponents } from './ui/Title';
 
@@ -56,11 +73,34 @@ const CUES: Record<Cue, { sound: number; volume: number; feel?: () => void }> = 
   lose: { sound: loseSound, volume: 0.8, feel: () => haptics.notify('error') },
 };
 
+/** The player's choice on the title screen. Haptics stay on without the sounds. */
+let soundsOn = true;
+
 function playCue(cue: Cue): void {
   const entry = CUES[cue];
-  audio.play(entry.sound, { volume: entry.volume });
+  if (soundsOn) audio.play(entry.sound, { volume: entry.volume });
   entry.feel?.();
 }
+
+/** The noises of the people on the map. One of the sounds is picked each time. They stay under the cues. */
+const NOISES: Record<Noise, { sounds: readonly number[]; volume: number }> = {
+  chop: { sounds: [chop1Sound, chop2Sound], volume: 0.3 },
+  pick: { sounds: [pick1Sound, pick2Sound], volume: 0.2 },
+  hammer: { sounds: [hammer1Sound, hammer2Sound], volume: 0.28 },
+  forage: { sounds: [forageSound], volume: 0.22 },
+  march: { sounds: [marchSound], volume: 0.22 },
+  hooves: { sounds: [hoovesSound], volume: 0.3 },
+  talk: { sounds: [talk1Sound, talk2Sound, laughSound, humSound], volume: 0.25 },
+  shout: { sounds: [shout1Sound, shout2Sound], volume: 0.25 },
+};
+
+function playNoise(noise: Noise, loudness: number): void {
+  if (!soundsOn) return;
+  const { sounds, volume } = NOISES[noise];
+  audio.play(sounds[Math.floor(Math.random() * sounds.length)]!, { volume: volume * loudness });
+}
+
+const MUSIC_VOLUME = 0.2;
 
 const silent = (): void => {};
 
@@ -113,6 +153,7 @@ interface BoardProps {
 function Board({ session, brushes, sprites, live, width, height, insets, onOver, onHeld }: BoardProps) {
   const art = useMemo(() => ({ brushes, sprites, terrain: createTerrainCache(session.world.size) }), [brushes, sprites, session]);
   const recognizer = useMemo(createRecognizer, []);
+  const listener = useMemo(createListener, []);
   const minimap = useMemo(() => minimapRect(height, insets), [height, insets]);
   const [hud, setHud] = useState<HudModel>(() => buildHud(session));
 
@@ -163,6 +204,7 @@ function Board({ session, brushes, sprites, live, width, height, insets, onOver,
     show.current(createPicture((canvas) => drawFrame(canvas, art, session, held.fog, held.map), { width, height }));
 
     if (!live) return;
+    if (session.world.winner === -1) listen(listener, session, dt, playNoise);
     if (session.dirty || session.time - times.hud >= HUD_EVERY_SECONDS) {
       session.dirty = false;
       times.hud = session.time;
@@ -253,6 +295,8 @@ export function Game() {
 
   const [level, setLevel] = usePersistentState<AiLevel>('level', 'normal');
   const [opponents, setOpponents] = usePersistentState<Opponents>('opponents', 1);
+  const [music, setMusic, musicLoaded] = usePersistentState('music', true);
+  const [sounds, setSounds] = usePersistentState('sounds', true);
   /** The player knows that a button can be held down to learn more. */
   const [knowsHold, setKnowsHold] = usePersistentState('knowsHold', false);
   const [phase, setPhase] = useState<Phase>('title');
@@ -276,6 +320,19 @@ export function Game() {
       cancelled = true;
     };
   }, []);
+
+  // The music goes on from the title into the match, and makes room for the fanfare at the end.
+  // It waits for the saved choice, so that it never starts for a player who turned it off.
+  const hasMusic = musicLoaded && music && phase !== 'over';
+  useEffect(() => {
+    if (!hasMusic) return;
+    const playing = audio.play(themeMusic, { loop: true, volume: MUSIC_VOLUME });
+    return () => playing.stop();
+  }, [hasMusic]);
+
+  useEffect(() => {
+    soundsOn = sounds;
+  }, [sounds]);
 
   const begin = useCallback(
     (next: Session, nextPhase: Phase) => {
@@ -334,6 +391,10 @@ export function Game() {
           onLevel={setLevel}
           opponents={opponents}
           onOpponents={setOpponents}
+          music={music}
+          onMusic={setMusic}
+          sounds={sounds}
+          onSounds={setSounds}
           onStart={start}
           onContinue={resume ? proceed : null}
         />

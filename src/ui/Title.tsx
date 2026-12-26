@@ -40,12 +40,35 @@ export interface TitleProps {
   onLevel: (level: AiLevel) => void;
   opponents: Opponents;
   onOpponents: (opponents: Opponents) => void;
+  music: boolean;
+  onMusic: (on: boolean) => void;
+  sounds: boolean;
+  onSounds: (on: boolean) => void;
   onStart: () => void;
   /** Null when there is no match to continue. */
   onContinue: (() => void) | null;
 }
 
-export function Title({ insets, level, onLevel, opponents, onOpponents, onStart, onContinue }: TitleProps) {
+/** A setting as a line of small text, so that it stays in the background. */
+function Switch({ label, on, onChange, testID }: { label: string; on: boolean; onChange: (on: boolean) => void; testID: string }) {
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{ checked: on }}
+      hitSlop={{ top: 6, bottom: 12 }}
+      onPress={() => onChange(!on)}
+      style={({ pressed }) => [styles.switch, pressed && styles.pressed]}
+    >
+      <Text style={styles.levelBlurb}>
+        {label}: <Text style={on ? styles.switchOn : null}>{on ? 'On' : 'Off'}</Text>
+      </Text>
+    </Pressable>
+  );
+}
+
+export function Title({ insets, level, onLevel, opponents, onOpponents, music, onMusic, sounds, onSounds, onStart, onContinue }: TitleProps) {
   const chosen = LEVELS.find((entry) => entry.level === level) ?? LEVELS[1]!;
   return (
     <View
@@ -104,6 +127,11 @@ export function Title({ insets, level, onLevel, opponents, onOpponents, onStart,
               <Text style={[styles.buttonLabel, styles.buttonLabelQuiet]}>Continue</Text>
             </Pressable>
           ) : null}
+        </View>
+
+        <View style={styles.switches}>
+          <Switch label="Music" on={music} onChange={onMusic} testID="music" />
+          <Switch label="Sounds" on={sounds} onChange={onSounds} testID="sounds" />
         </View>
       </View>
 
@@ -259,6 +287,17 @@ const styles = StyleSheet.create({
   },
   buttonLabelQuiet: {
     color: INK,
+  },
+  switches: {
+    flexDirection: 'row',
+  },
+  switch: {
+    paddingVertical: 6,
+    paddingRight: 20,
+  },
+  switchOn: {
+    color: INK,
+    fontWeight: '800',
   },
   help: {
     flex: 1,

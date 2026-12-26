@@ -4,6 +4,7 @@
  * A model is built anew for every pose: joints are plain points, and a limb is
  * a bar between two of them. See mesh.ts for the axes and the scale.
  */
+import type { Unit } from '../sim/world';
 import { ball, bar, dome, small, tube, type Material, type Solid, type Vec } from './mesh';
 
 /** Everything that has a model. A settler looks different for each job; the last three are loads on its back. */
@@ -15,6 +16,13 @@ export const FIGURE_REACH = 2.2;
 
 /** `act` is a swing of the tool or the weapon. */
 export type Motion = 'stand' | 'walk' | 'act';
+
+/** How many times a unit that walks, works or stands has gone through its motion at `time`, in seconds. */
+export function motionTurns(unit: Unit, time: number): number {
+  const perSecond = unit.action === 'walk' ? (unit.type === 'breaker' ? 1.5 : 2) : unit.action === 'work' ? 1.1 : 0.5;
+  // Units of a group do not move in step.
+  return time * perSecond + unit.id * 0.37;
+}
 
 /** A value that goes from point to point: `keys` are pairs of a time from 0 to 1 and the value then. */
 function along(keys: ReadonlyArray<readonly [number, number]>, t: number): number {

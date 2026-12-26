@@ -291,12 +291,12 @@ function ping(session: Session, x: number, y: number, tone: number): void {
   session.effects.push({ kind: 'ping', x0: x, y0: y, x1: x, y1: y, age: 0, life: 0.45, tone });
 }
 
-function onScreen(session: Session, x: number, y: number): boolean {
+export function onScreen(session: Session, x: number, y: number): boolean {
   const { camera, width, height } = session;
   return Math.abs(flatX(x - camera.x, y - camera.y)) < width / 2 / camera.zoom + 1 && Math.abs(flatY(x - camera.x, y - camera.y)) < height / 2 / camera.zoom + 1;
 }
 
-function sees(session: Session, x: number, y: number): boolean {
+export function sees(session: Session, x: number, y: number): boolean {
   return inMap(session.world, Math.floor(x), Math.floor(y)) && session.vision.visible[tileAt(session.world, x, y)] === 1;
 }
 

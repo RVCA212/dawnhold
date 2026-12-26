@@ -10,7 +10,7 @@ import { TICK_RATE, UNITS } from '../sim/defs';
 import { PLAYER_IDS, type PlayerId, type Unit } from '../sim/world';
 import { CLAN, COLORS, fill } from './brushes';
 import { flatten, type Material, type Rgb } from './mesh';
-import { LOOKS, modelOf, type Look, type Motion } from './models';
+import { LOOKS, modelOf, motionTurns, type Look, type Motion } from './models';
 
 /** Directions a figure can look in. */
 const TURNS = 16;
@@ -129,21 +129,10 @@ function lookOf(unit: Unit): Look {
 
 /** How far a unit is in its motion, 0 to 1. `time` is in seconds, `blend` is the share of the current tick that is over. */
 function progressOf(unit: Unit, time: number, blend: number): number {
-  // Units of a group do not move in step.
-  const own = unit.id * 0.37;
-  switch (unit.action) {
-    case 'walk':
-      return (time * (unit.type === 'breaker' ? 1.5 : 2) + own) % 1;
-    case 'work':
-      return (time * 1.1 + own) % 1;
-    case 'fight': {
-      // A swing lands at the moment the unit strikes, which is when its cooldown starts again.
-      const left = Math.max(0, unit.cooldown - blend) / (UNITS[unit.type].cooldown * TICK_RATE);
-      return Math.min(0.999, Math.max(0, 1 - left));
-    }
-    case 'stand':
-      return (time * 0.5 + own) % 1;
-  }
+  if (unit.action !== 'fight') return motionTurns(unit, time) % 1;
+  // A swing lands at the moment the unit strikes, which is when its cooldown starts again.
+  const left = Math.max(0, unit.cooldown - blend) / (UNITS[unit.type].cooldown * TICK_RATE);
+  return Math.min(0.999, Math.max(0, 1 - left));
 }
 
 /** Draws a unit that stands on (x, y). */

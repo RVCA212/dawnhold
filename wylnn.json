@@ -1,7 +1,7 @@
 {
   "id": "dawnhold",
   "name": "Dawnhold",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "runtime": 1,
   "entry": "./src/index.tsx",
   "orientation": "landscape",
