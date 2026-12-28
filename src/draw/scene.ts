@@ -203,10 +203,11 @@ function drawBuilding(canvas: SkCanvas, art: Art, session: Session, building: Bu
   canvas.restore();
 }
 
-/** Blows and arrows are drawn this far above the ground, in tiles. */
+/** Blows, arrows and cannonballs are drawn this far above the ground, in tiles. */
 const CHEST = 0.4;
 
 function drawEffect(canvas: SkCanvas, brushes: Brushes, effect: Effect): void {
+  if (effect.age < 0) return;
   const t = Math.min(1, effect.age / effect.life);
   const lift = CHEST * RISE;
   if (effect.kind === 'arrow') {
@@ -216,6 +217,40 @@ function drawEffect(canvas: SkCanvas, brushes: Brushes, effect: Effect): void {
       pick(effect.x0 + (effect.x1 - effect.x0) * share, effect.y0 + (effect.y1 - effect.y0) * share);
     const arc = (share: number) => lift + 0.5 * RISE * 4 * share * (1 - share);
     canvas.drawLine(at(from, flatX), at(from, flatY) - arc(from), at(t, flatX), at(t, flatY) - arc(t), brushes.arrow);
+  } else if (effect.kind === 'ball') {
+    // A ball in a low arc, with a thin trail of smoke, and its shadow on the ground.
+    const { x0, y0, x1, y1 } = effect;
+    const high = 0.12 * Math.hypot(x1 - x0, y1 - y0) * RISE;
+    const at = (share: number): [number, number] => [x0 + (x1 - x0) * share, y0 + (y1 - y0) * share];
+    const up = (share: number) => lift + high * 4 * share * (1 - share);
+    for (let puff = 4; puff > 0; puff -= 1) {
+      const share = t - puff * 0.07;
+      if (share < 0) continue;
+      brushes.smoke.setAlphaf(0.4 - puff * 0.08);
+      canvas.drawCircle(flatX(...at(share)), flatY(...at(share)) - up(share), 0.05 + puff * 0.015, brushes.smoke);
+    }
+    const x = flatX(...at(t));
+    const y = flatY(...at(t));
+    canvas.drawOval(Skia.XYWHRect(x - 0.1, y - 0.1 * DOWN, 0.2, 0.2 * DOWN), brushes.shadow);
+    canvas.drawCircle(x, y - up(t), 0.1, brushes.ball);
+  } else if (effect.kind === 'blast') {
+    // A flash that is over at once, and smoke that swells and rises. `x1` is how large it is, `y1` how high above the ground.
+    const x = flatX(effect.x0, effect.y0);
+    const y = flatY(effect.x0, effect.y0) - effect.y1 * RISE;
+    const size = effect.x1 * Math.SQRT2;
+    for (let puff = 0; puff < 6; puff += 1) {
+      const angle = (puff / 6) * 2 * Math.PI + 0.4;
+      const out = size * (0.25 + 0.55 * Math.sqrt(t));
+      brushes.smoke.setAlphaf(0.6 * (1 - t));
+      canvas.drawCircle(x + Math.cos(angle) * out, y + Math.sin(angle) * out * DOWN - size * 0.6 * t, size * (0.28 + 0.2 * t), brushes.smoke);
+    }
+    const flash = 1 - t / 0.35;
+    if (flash > 0) {
+      brushes.blast.setAlphaf(flash);
+      brushes.blastCore.setAlphaf(flash);
+      canvas.drawCircle(x, y, size * (0.75 - 0.2 * flash), brushes.blast);
+      canvas.drawCircle(x, y, size * 0.45 * flash, brushes.blastCore);
+    }
   } else if (effect.kind === 'slash') {
     const angle = Math.atan2(effect.y1 - effect.y0, effect.x1 - effect.x0);
     const sweep = angle - 0.9 + t * 1.8;
@@ -367,9 +402,9 @@ export function drawFrame(canvas: SkCanvas, art: Art, session: Session, fog: SkI
   }
   for (const unit of units) {
     const def = UNITS[unit.type];
-    if (unit.hp >= def.hp) continue;
+    if (unit.hp >= unit.maxHp) continue;
     const { x, y } = placeOf(unit);
-    healthBar(canvas, brushes, flatX(x, y), flatY(x, y) - def.tall * RISE - 0.16, 0.7, unit.hp / def.hp, false);
+    healthBar(canvas, brushes, flatX(x, y), flatY(x, y) - def.tall * RISE - 0.16, 0.7, unit.hp / unit.maxHp, false);
   }
 
   for (const effect of session.effects) drawEffect(canvas, brushes, effect);

@@ -49,7 +49,7 @@ describe('raising a building to the next level', () => {
     expect(upgrade(world, building)).toEqual({ ok: false, why: 'invalid' });
     building.progress = 1;
     expect(issue(world, 1, { type: 'upgrade', buildingId: building.id })).toEqual({ ok: false, why: 'invalid' });
-    expect(upgrade(world, holdOf(world, 0))).toEqual({ ok: false, why: 'invalid' });
+    expect(upgrade(world, addBuilding(world, 0, 'hut', building.tx, building.ty + 3, true))).toEqual({ ok: false, why: 'invalid' });
     expect(player.resources).toEqual({ food: 1000, wood: 1000, ore: 1000 });
   });
 
@@ -253,11 +253,19 @@ describe('levels in other places', () => {
     expect(copy.players[0].resources.food).toBeGreaterThan(before);
   });
 
+  it('loads a match from when cannons were siege rams, which had more health', () => {
+    const { world } = rich('field');
+    const cannon = addUnit(world, 0, 'breaker', 10.5, 10.5);
+    cannon.hp = 150;
+    const copy = loadMatch(JSON.parse(JSON.stringify(saveMatch(world, createVision(world.size)))))!.world;
+    expect(copy.unitsById.get(cannon.id)!.hp).toBe(UNITS.breaker.hp);
+  });
+
   it.each(['normal', 'hard'] as const)('the computer opponent (%s) raises its towers and fields', (level) => {
     const world = newWorld(14, [level, 'normal'], 64);
     const raised = new Set<BuildingType>();
     let most = 0;
-    for (let i = 0; i < 20 * 60 * TICK_RATE && world.winner === -1 && raised.size < 2; i += 1) {
+    for (let i = 0; i < 20 * 60 * TICK_RATE && world.winner === -1 && !(raised.has('field') && raised.has('watchtower') && most > 1); i += 1) {
       for (const event of run(world, 1)) if (event.type === 'upgraded' && event.owner === 0) raised.add(event.building);
       for (const building of world.buildings) {
         if (building.type !== 'field') continue;
@@ -266,7 +274,7 @@ describe('levels in other places', () => {
         if (building.owner === 0) most = Math.max(most, workers);
       }
     }
-    expect([...raised].sort()).toEqual(['field', 'watchtower']);
+    expect([...raised]).toEqual(expect.arrayContaining(['field', 'watchtower']));
     // It also sends the settlers a larger field has room for.
     expect(most).toBeGreaterThan(1);
   });

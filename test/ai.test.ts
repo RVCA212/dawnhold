@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { findSite } from '../src/sim/ai';
 import { canPlace } from '../src/sim/commands';
-import { BUILDINGS, MAX_POP, TICK_RATE } from '../src/sim/defs';
+import { BUILDINGS, LAST_ERA, TICK_RATE } from '../src/sim/defs';
 import { loadMatch, saveMatch } from '../src/sim/save';
 import { step } from '../src/sim/step';
 import { createVision, updateVision } from '../src/sim/vision';
-import { tileAt, type World } from '../src/sim/world';
+import { addBuilding, addUnit, popLimit, tileAt, type World } from '../src/sim/world';
 import { newWorld, run } from './helpers';
 
 const minutes = (value: number) => Math.round(value * 60 * TICK_RATE);
@@ -16,7 +16,7 @@ function check(world: World): void {
     expect(player.resources.food).toBeGreaterThanOrEqual(0);
     expect(player.resources.wood).toBeGreaterThanOrEqual(0);
     expect(player.resources.ore).toBeGreaterThanOrEqual(0);
-    expect(player.popCap).toBeLessThanOrEqual(MAX_POP);
+    expect(player.popCap).toBeLessThanOrEqual(popLimit(world, player.id));
   }
   for (const unit of world.units) {
     expect(Number.isFinite(unit.x) && Number.isFinite(unit.y)).toBe(true);
@@ -70,6 +70,18 @@ describe('the computer opponent', () => {
     const stronger = first === 'easy' ? 1 : 0;
     expect(world.winner).toBe(stronger);
     expect(world.buildings.some((building) => building.owner !== stronger && building.type === 'hold')).toBe(false);
+  });
+
+  it('saves for cannons in the last era', () => {
+    const world = newWorld(3, [null, 'normal'], 64);
+    run(world, minutes(4));
+    world.players[1].era = LAST_ERA;
+    const home = world.bases[1];
+    const site = findSite(world, 'siegeWorks', home.x, home.y, 4, 14)!;
+    addBuilding(world, 1, 'siegeWorks', site.x, site.y, true);
+    for (let at = 0; at < 8; at += 1) addUnit(world, 1, 'warden', home.x - 3 + at * 0.8, home.y + 4.5);
+    const events = run(world, minutes(4));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'trained', owner: 1, unit: 'breaker' }));
   });
 
   it('plays the same match again from the same seed', () => {

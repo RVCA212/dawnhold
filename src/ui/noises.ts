@@ -1,5 +1,5 @@
 /**
- * The noises of the people on screen: tools, feet, talk and shouts. They are
+ * The noises of the people on screen: tools, feet, talk and the effort of a fight. They are
  * worked out from what the figures are doing, so that a tool sounds at the
  * moment it lands. What happens to the player's clan is a cue instead (see
  * session.ts).
@@ -11,7 +11,7 @@ import { motionTurns } from '../draw/models';
 import type { Unit } from '../sim/world';
 import { onScreen, sees, type Session } from './session';
 
-export type Noise = 'chop' | 'pick' | 'hammer' | 'march' | 'hooves' | 'talk' | 'shout';
+export type Noise = 'chop' | 'pick' | 'hammer' | 'march' | 'hooves' | 'talk' | 'effort';
 
 /**
  * The shortest and the longest time between two noises of a kind, in seconds,
@@ -25,7 +25,7 @@ const GAPS: Record<Noise, readonly [number, number]> = {
   march: [0.45, 0.6],
   hooves: [0.45, 0.6],
   talk: [7, 16],
-  shout: [1.2, 3],
+  effort: [1.2, 3],
 };
 
 /** At this zoom and closer, the noises are at their loudest. */
@@ -49,7 +49,7 @@ export function noiseOf(unit: Unit): Noise | null {
     case 'walk':
       return unit.type === 'rider' ? 'hooves' : unit.type === 'settler' ? null : 'march';
     case 'fight':
-      return 'shout';
+      return 'effort';
     case 'stand':
       return unit.type === 'settler' ? 'talk' : null;
   }

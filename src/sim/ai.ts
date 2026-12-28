@@ -9,7 +9,6 @@ import {
   BUILDINGS,
   ERA_ADVANCE,
   LAST_ERA,
-  MAX_POP,
   RESOURCES,
   TECHS,
   TICK_RATE,
@@ -31,6 +30,7 @@ import {
   fieldWorkers,
   isComplete,
   nearestResourceTile,
+  popLimit,
   queuedPopulation,
   standing,
   type Building,
@@ -127,6 +127,9 @@ const SPLIT: ReadonlyArray<Readonly<Record<Resource, number>>> = [
   { food: 0.4, wood: 0.25, ore: 0.35 },
 ];
 
+/** How many cannons it wants in its army. */
+const CANNONS = 3;
+
 /** Settlers it wants before it leaves each era. */
 const SETTLERS_FOR_ERA = [8, 12, 14];
 
@@ -160,7 +163,10 @@ export function think(world: World, id: PlayerId, ai: AiState): void {
   const advancing = isQueued(world, id, (item) => item.kind === 'era');
   const next = ERA_ADVANCE[me.era];
   const wantsEra = me.era < level.lastEra && next !== undefined && !advancing && settlers.length >= SETTLERS_FOR_ERA[me.era]! && count('musterYard') > 0;
-  const reserve: Cost = wantsEra && next ? next.cost : {};
+  // After the last era it saves for cannons in the same way, once it has an army to guard them.
+  const works = ready('siegeWorks').find((building) => building.queue.length === 0);
+  const wantsCannon = works !== undefined && fighters.length >= level.attackAt && fighters.filter((unit) => unit.type === 'breaker').length < CANNONS;
+  const reserve: Cost = wantsEra && next ? next.cost : wantsCannon ? UNITS.breaker.cost : {};
   const spare = (cost: Cost) => RESOURCES.every((kind) => me.resources[kind] - (cost[kind] ?? 0) >= ((cost[kind] ?? 0) > 0 ? (reserve[kind] ?? 0) : 0));
 
   /** Places a building and sends a settler: `builder`, or the nearest one that is not already building. */
@@ -185,7 +191,7 @@ export function think(world: World, id: PlayerId, ai: AiState): void {
 
   // --- Somewhere to live -----------------------------------------------------
   const expected = me.pop + queuedPopulation(world, id);
-  if (me.popCap < MAX_POP && expected >= me.popCap - 2 && !underWay('hut')) raise('hut', home, 3, 9, null, true);
+  if (me.popCap < popLimit(world, id) && expected >= me.popCap - 2 && !underWay('hut')) raise('hut', home, 3, 9, null, true);
 
   // --- Settlers ---------------------------------------------------------------
   const settlersComing = hold.queue.filter((item) => item.kind === 'unit').length;
@@ -290,9 +296,7 @@ export function think(world: World, id: PlayerId, ai: AiState): void {
     for (const stable of ready('stable')) {
       if (have('rider') * 2 < have('warden') + have('ranger') + 2) train(stable, 'rider');
     }
-    for (const works of ready('siegeWorks')) {
-      if (have('breaker') < 3) train(works, 'breaker');
-    }
+    if (wantsCannon) issue(world, id, { type: 'train', buildingId: works.id, unit: 'breaker' });
   }
 
   // --- Upgrades ----------------------------------------------------------------
@@ -312,7 +316,9 @@ export function think(world: World, id: PlayerId, ai: AiState): void {
 
     // One building at a time goes to its next level, once the village has all it needs: the market is the last of it.
     if (count('market') > 0 && !mine.some((building) => building.queue.some((item) => item.kind === 'level'))) {
-      for (const building of mine) {
+      // The hold and the barracks come after the others, because they train nobody in the meantime, and the hold only once there is no era left to wait for.
+      const last = me.era >= level.lastEra ? [...yards, hold] : yards;
+      for (const building of [...mine.filter((other) => other.type !== 'hold' && other.type !== 'musterYard'), ...last]) {
         const next = nextLevel(building.type, building.level);
         if (next && spare(next.cost) && issue(world, id, { type: 'upgrade', buildingId: building.id }).ok) break;
       }

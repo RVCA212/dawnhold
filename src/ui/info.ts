@@ -3,10 +3,12 @@
  * the rules, with the upgrades the player has, so that they are always the real ones.
  */
 import {
+  BLAST,
   BUILDINGS,
   BUILD_MENU,
   ERA_ADVANCE,
   ERA_NAMES,
+  HOLD,
   LEVEL_UPS,
   TECHS,
   UNITS,
@@ -15,6 +17,8 @@ import {
   nextLevel,
   towerDamage,
   towerRange,
+  trainSeconds,
+  trainedHp,
   unitArmor,
   unitDamage,
   unitRange,
@@ -49,7 +53,7 @@ const FOES: Record<UnitClass, string> = {
   infantry: 'spearmen',
   ranged: 'archers',
   mounted: 'riders',
-  siege: 'siege rams',
+  siege: 'cannons',
 };
 
 const fact = (label: string, value: string | number): Fact => ({ label, value: String(value) });
@@ -60,9 +64,9 @@ function needs(clan: Clan, era: number): Fact[] {
   return era > clan.era ? [fact('Needs', ERA_NAMES[era] ?? '')] : [];
 }
 
-/** A number that goes up; nothing when it stays the same. */
-function change(label: string, before: number, after: number): Fact[] {
-  return before === after ? [] : [fact(label, `${round(before)} → ${round(after)}`)];
+/** A number that changes; nothing when it stays the same. */
+function change(label: string, before: number, after: number, measure: string = ''): Fact[] {
+  return before === after ? [] : [fact(label, `${round(before)} → ${round(after)}${measure}`)];
 }
 
 export function buildingInfo(clan: Clan, type: BuildingType): Info {
@@ -88,19 +92,21 @@ export function buildingInfo(clan: Clan, type: BuildingType): Info {
   return { title: def.name, text: def.blurb, facts };
 }
 
-export function unitInfo(clan: Clan, type: UnitType): Info {
+/** `level` is that of the building that trains it. */
+export function unitInfo(clan: Clan, type: UnitType, level: number = 1): Info {
   const def = UNITS[type];
   const damage = unitDamage(clan, type);
   const armor = unitArmor(clan, type);
   const facts = needs(clan, def.era);
-  facts.push(fact('Health', def.hp));
+  facts.push(fact('Health', trainedHp(type, level)));
   if (armor > 0) facts.push(fact('Armor', armor));
   facts.push(fact('Damage', damage));
   for (const [cls, factor] of Object.entries(def.bonus) as Array<[UnitClass, number]>) facts.push(fact(`Damage to ${FOES[cls]}`, round(damage * factor)));
   facts.push(fact('Damage to buildings', round(damage * def.vsBuildings)));
-  if (def.cls === 'ranged') facts.push(fact('Reach', `${unitRange(clan, type)} tiles`));
+  if (def.cls === 'siege') facts.push(fact('Damage around the hit', round(damage * BLAST.share)));
+  if (def.cls === 'ranged' || def.cls === 'siege') facts.push(fact('Reach', `${unitRange(clan, type)} tiles`));
   if (def.pop > 1) facts.push(fact('Takes up', `room for ${def.pop} people`));
-  facts.push(fact('Time to train', `${def.trainSeconds} s`));
+  facts.push(fact('Time to train', `${round(trainSeconds(type, level))} s`));
   return { title: def.name, text: def.blurb, facts };
 }
 
@@ -132,6 +138,20 @@ export function levelInfo(clan: Clan, type: BuildingType, level: number): Info {
   if (type === 'watchtower') {
     facts.push(...change('Damage', towerDamage(clan, level), towerDamage(clan, level + 1)), ...change('Reach', towerRange(clan, level), towerRange(clan, level + 1)));
   }
+  if (type === 'hold') {
+    facts.push(...change('Most people', HOLD.popLimit[level - 1]!, HOLD.popLimit[level]!), ...change('Most arrows at once', HOLD.arrows[level - 1]!, HOLD.arrows[level]!));
+    // Before it shoots, its arrows have no damage to compare with.
+    if (HOLD.arrows[level - 1] === 0) facts.push(fact('Damage of an arrow', towerDamage(clan, level + 1)));
+    else facts.push(...change('Damage of an arrow', towerDamage(clan, level), towerDamage(clan, level + 1)));
+  }
+  if (type === 'musterYard') {
+    for (const unit of BUILDINGS[type].trains) {
+      facts.push(
+        ...change(`${UNITS[unit].name} health`, trainedHp(unit, level), trainedHp(unit, level + 1)),
+        ...change(`${UNITS[unit].name} training`, trainSeconds(unit, level), trainSeconds(unit, level + 1), ' s'),
+      );
+    }
+  }
   facts.push(...change('Health', buildingHp(type, level), buildingHp(type, level + 1)), fact('Time', `${def.seconds} s`));
   return { title: `${BUILDINGS[type].name}, level ${level + 1}`, text: def.blurb, facts };
 }
@@ -142,7 +162,7 @@ export function eraInfo(clan: Clan): Info {
   const buildings = BUILD_MENU.filter((type) => BUILDINGS[type].era === era).map((type) => BUILDINGS[type].name);
   const units = UNIT_TYPES.filter((type) => UNITS[type].era === era).map((type) => UNITS[type].name);
   const upgrades = TECH_IDS.filter((tech) => TECHS[tech].era === era).map((tech) => TECHS[tech].name);
-  for (const type of BUILD_MENU) {
+  for (const type of ['hold', ...BUILD_MENU] as const) {
     LEVEL_UPS[type]?.forEach((step, at) => {
       if (step.era === era) upgrades.push(`${BUILDINGS[type].name} level ${at + 2}`);
     });
@@ -161,8 +181,20 @@ export const RALLY_INFO: Info = {
   facts: [],
 };
 
+export const SHELTER_INFO: Info = {
+  title: 'Hide settlers',
+  text: 'All your settlers stop work and go into the hold. Enemies cannot hurt them there, but they gather nothing. From level 2 on, the hold shoots arrows while they are inside.',
+  facts: [],
+};
+
+export const RELEASE_INFO: Info = {
+  title: 'Back to work',
+  text: 'The settlers come out of the hold and go back to what they did before.',
+  facts: [],
+};
+
 export const ATTACK_MOVE_INFO: Info = {
   title: 'Attack move',
-  text: 'Press this, then tap the map. Your fighters go there and attack the enemies they meet on the way.',
+  text: 'Press this, then tap the map. Your fighters go there, attack the enemies they meet, and then search the land around it for more.',
   facts: [],
 };

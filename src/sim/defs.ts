@@ -13,7 +13,8 @@ export type Cost = Readonly<Partial<Record<Resource, number>>>;
 
 /**
  * Saved matches hold the ids of units and buildings, so an id stays when a name on
- * screen changes: a `warden` is a Spearman to the player, a `musterYard` a Barracks.
+ * screen changes: a `warden` is a Spearman to the player, a `musterYard` a Barracks,
+ * a `breaker` a Cannon.
  */
 export type UnitType = 'settler' | 'warden' | 'ranger' | 'rider' | 'breaker';
 export type UnitClass = 'worker' | 'infantry' | 'ranged' | 'mounted' | 'siege';
@@ -61,7 +62,6 @@ export const ERA_ADVANCE: ReadonlyArray<{ cost: Cost; seconds: number }> = [
 // ---------------------------------------------------------------------------
 // Population and economy
 
-export const MAX_POP = 60;
 export const START_RESOURCES: Readonly<Record<Resource, number>> = { food: 200, wood: 200, ore: 0 };
 export const START_SETTLERS = 4;
 /** A settler carries this much before the "baskets" upgrade. */
@@ -215,31 +215,35 @@ export const UNITS: Readonly<Record<UnitType, UnitDef>> = {
     era: 2,
     radius: 0.34,
     tall: 1.22,
-    bonus: { ranged: 1.75, siege: 1.5, worker: 1.25 },
+    bonus: { ranged: 1.75, siege: 2.5, worker: 1.25 },
     vsBuildings: 0.4,
-    blurb: 'Fast. Strong against archers and siege rams.',
+    blurb: 'Fast. Strong against archers and cannons.',
   },
   breaker: {
-    name: 'Siege Ram',
+    name: 'Cannon',
     cls: 'siege',
-    cost: { wood: 110, ore: 80 },
-    pop: 2,
-    hp: 150,
-    speed: 1.3,
-    damage: 5,
-    range: 0.3,
-    cooldown: 2.0,
-    armor: 2,
-    sight: 4,
-    trainSeconds: 24,
+    cost: { wood: 180, ore: 240 },
+    pop: 4,
+    hp: 100,
+    speed: 1.1,
+    damage: 40,
+    // Further than any watchtower, and no further than it sees.
+    range: 8,
+    cooldown: 5.0,
+    armor: 0,
+    sight: 9,
+    trainSeconds: 40,
     era: 3,
-    radius: 0.4,
-    tall: 0.98,
+    radius: 0.45,
+    tall: 0.9,
     bonus: {},
-    vsBuildings: 9,
-    blurb: 'A ram on wheels. Brings down buildings.',
+    vsBuildings: 4,
+    blurb: 'Hits troops and buildings from far away. Slow: keep riders off it.',
   },
 };
+
+/** A cannonball also hurts the enemies this near to where it lands, in tiles, for this share of its damage. */
+export const BLAST = { radius: 1.2, share: 0.5 } as const;
 
 // ---------------------------------------------------------------------------
 // Buildings
@@ -441,8 +445,8 @@ export const BUILDINGS: Readonly<Record<BuildingType, BuildingDef>> = {
     trains: ['breaker'],
     techs: [],
     buildable: true,
-    purpose: 'builds rams',
-    blurb: 'Builds siege rams.',
+    purpose: 'builds cannons',
+    blurb: 'Builds cannons.',
   },
 };
 
@@ -464,8 +468,9 @@ export const BUILD_MENU: readonly BuildingType[] = [
 // Building levels
 
 /**
- * Every building starts at level 1. A field and a watchtower can be raised at the
- * building itself, one level at a time, and go on working in the meantime.
+ * Every building starts at level 1. Some can be raised at the building itself, one
+ * level at a time. A field and a watchtower go on working in the meantime; a hold
+ * and a barracks train nobody until it is done.
  */
 export interface LevelUpDef {
   cost: Cost;
@@ -480,6 +485,14 @@ export interface LevelUpDef {
 
 /** What it takes to reach level 2, level 3 and so on. */
 export const LEVEL_UPS: Readonly<Partial<Record<BuildingType, readonly LevelUpDef[]>>> = {
+  hold: [
+    { cost: { wood: 250, ore: 200 }, seconds: 40, era: 2, hp: 2000, purpose: 'shoots arrows', blurb: 'Hidden settlers shoot arrows: 1 for every 4 of them.' },
+    { cost: { food: 400, wood: 300, ore: 300 }, seconds: 60, era: 3, hp: 2600, purpose: 'larger clan', blurb: 'Your clan can grow to 80 people, if you build huts.' },
+  ],
+  musterYard: [
+    { cost: { wood: 120, ore: 80 }, seconds: 25, era: 2, hp: 800, purpose: 'trains faster', blurb: 'Trains fighters 25% faster.' },
+    { cost: { food: 150, wood: 150, ore: 150 }, seconds: 35, era: 3, hp: 1000, purpose: 'tougher fighters', blurb: 'New fighters from here have 20% more health.' },
+  ],
   field: [
     { cost: { wood: 60 }, seconds: 15, era: 1, hp: 160, purpose: '2 settlers', blurb: 'Room for 2 settlers, each 20% faster.' },
     { cost: { wood: 100, ore: 40 }, seconds: 25, era: 2, hp: 200, purpose: '3 settlers', blurb: 'Room for 3 settlers, each 40% faster than at level 1.' },
@@ -489,6 +502,16 @@ export const LEVEL_UPS: Readonly<Partial<Record<BuildingType, readonly LevelUpDe
     { cost: { wood: 140, ore: 120 }, seconds: 35, era: 2, hp: 900, purpose: 'hits harder', blurb: 'Twice the damage and health of a new tower.' },
   ],
 };
+
+/**
+ * A hold at level 1, 2 and 3: the most people its clan can have, and the most
+ * arrows it shoots at once. It takes `crew` settlers inside for each arrow, which
+ * is like that of a watchtower of the same level.
+ */
+export const HOLD = { popLimit: [60, 60, 80], arrows: [0, 4, 4], crew: 4 } as const;
+
+/** How fast a barracks trains at level 1, 2 and 3, and the health of its new fighters, both as a share of the usual. */
+export const BARRACKS = { speed: [1, 1.25, 1.25], health: [1, 1, 1.2] } as const;
 
 /** Damage and reach at level 1, 2 and 3. With both archer upgrades, a tower still reaches no further than it sees. */
 export const TOWER = { damage: [7, 10, 14], range: [6, 6.5, 6.5], cooldown: 1.5 } as const;
@@ -623,6 +646,18 @@ export function trainerOf(unit: UnitType): BuildingType {
     if (BUILDINGS[type].trains.includes(unit)) return type;
   }
   throw new Error(`No building trains ${unit}.`);
+}
+
+/** Seconds it takes to train a unit at a building of `level`. */
+export function trainSeconds(type: UnitType, level: number): number {
+  const usual = UNITS[type].trainSeconds;
+  return trainerOf(type) === 'musterYard' ? usual / BARRACKS.speed[level - 1]! : usual;
+}
+
+/** Full health of a unit that was trained at a building of `level`. */
+export function trainedHp(type: UnitType, level: number): number {
+  const usual = UNITS[type].hp;
+  return trainerOf(type) === 'musterYard' ? Math.round(usual * BARRACKS.health[level - 1]!) : usual;
 }
 
 /** Which building researches an upgrade. */

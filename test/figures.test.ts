@@ -86,11 +86,17 @@ describe('the models', () => {
     }
   });
 
-  it.each(['warden', 'rider', 'breaker'] as const)('lets the %s reach out furthest when its blow lands', (look) => {
+  it.each(['warden', 'rider'] as const)('lets the %s reach out furthest when its blow lands', (look) => {
     // It looks to the right of the screen, which is north-east on the map.
     const reach = (t: number) => Math.max(...xs(pose(look, 'act', t, -Math.PI / 4)));
     expect(reach(0)).toBeGreaterThan(reach(0.5) + 0.1);
     expect(reach(0.5)).toBeGreaterThan(reach(0.88));
+  });
+
+  it('throws the cannon back when it fires, and rolls it forward again before the next shot', () => {
+    const reach = (t: number) => Math.max(...xs(pose('breaker', 'act', t, -Math.PI / 4)));
+    expect(reach(0)).toBeLessThan(reach(0.95) - 0.1);
+    expect(reach(0.5)).toBeCloseTo(reach(0.95));
   });
 
   it.each(['settler', 'warden', 'ranger', 'rider', 'breaker'] as const)('fills the height at which a tap finds a %s', (type: UnitType) => {

@@ -3,9 +3,11 @@
  * quick buttons beside the minimap, and what is selected with its buttons.
  * It shows a `HudModel` and reports presses; it decides nothing.
  */
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Canvas, Picture } from '@shopify/react-native-skia';
 import type { Insets } from '@wylnn/sdk';
+import { settlerPicture } from '../draw/figures';
 import type { Resource } from '../sim/defs';
 import type { ButtonInfo, CostPart, HudButton, HudModel } from './hudModel';
 import type { Action, Rect, Toast } from './session';
@@ -35,6 +37,20 @@ function PencilMark({ color }: { color: string }) {
       <View style={[styles.pencilEnd, { backgroundColor: color }]} />
       <View style={[styles.pencilBody, { backgroundColor: color }]} />
       <View style={[styles.pencilTip, { borderTopColor: color }]} />
+    </View>
+  );
+}
+
+/** One of the settlers, drawn from the same model as those on the map, and a red arrow that points the way in. */
+function SettlerMark() {
+  const picture = useMemo(() => settlerPicture(SETTLER_SIZE), []);
+  return (
+    <View style={styles.settlerMark} pointerEvents="none">
+      <Canvas style={styles.settler}>
+        <Picture picture={picture} />
+      </Canvas>
+      <View style={styles.arrowShaft} />
+      <View style={styles.arrowTip} />
     </View>
   );
 }
@@ -79,6 +95,8 @@ interface CommandButtonProps {
 function CommandButton({ button, onAction, onHold }: CommandButtonProps) {
   // A bright button that cannot be used now would be a muddy one: it gets the plain look.
   const bright = button.tone === 'go' && !button.dim;
+  // The picture stands for the words; screen readers and the popup still have them.
+  const icon = button.action.type === 'shelter';
   return (
     <Pressable
       testID={`cmd-${button.key}`}
@@ -100,16 +118,20 @@ function CommandButton({ button, onAction, onHold }: CommandButtonProps) {
         pressed && styles.pressed,
       ]}
     >
-      <Text style={[styles.commandLabel, bright && styles.commandLabelGo]} numberOfLines={2}>
-        {button.label}
-      </Text>
+      {icon ? (
+        <SettlerMark />
+      ) : (
+        <Text style={[styles.commandLabel, bright && styles.commandLabelGo]} numberOfLines={2}>
+          {button.label}
+        </Text>
+      )}
       {button.purpose ? (
         <Text style={styles.commandNote} numberOfLines={1}>
           {button.purpose}
         </Text>
       ) : null}
       {button.cost.length > 0 ? <CostRow cost={button.cost} dark={bright} /> : null}
-      {button.note ? (
+      {button.note && !icon ? (
         <Text style={[styles.commandNote, bright && styles.commandLabelGo]} numberOfLines={1}>
           {button.note}
         </Text>
@@ -335,6 +357,8 @@ const HOLD_MS = 400;
 /** The frame that is drawn around the minimap, in points. */
 const MINIMAP_FRAME = 2;
 const COMMAND_WIDTH = 74;
+/** The picture of a settler on a button, in points along each side. */
+const SETTLER_SIZE = 46;
 const COMMAND_GAP = 4;
 const CARD_PADDING = 8;
 const MIN_COLUMNS = 3;
@@ -343,6 +367,29 @@ const MAX_COLUMNS = 5;
 const styles = StyleSheet.create({
   pressed: {
     opacity: 0.6,
+  },
+  settlerMark: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  settler: {
+    width: SETTLER_SIZE,
+    height: SETTLER_SIZE,
+  },
+  arrowShaft: {
+    width: 9,
+    height: 5,
+    backgroundColor: RED,
+  },
+  arrowTip: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 7,
+    borderBottomWidth: 7,
+    borderLeftWidth: 9,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: RED,
   },
   pencil: {
     height: 15,

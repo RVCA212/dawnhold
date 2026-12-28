@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Generates the artwork and sounds of Dawnhold. The results are committed;
+ * Generates the artwork of Dawnhold. The results are committed;
  * run this again only to change them:
  *
  *   node scripts/generate-artwork.mjs
@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Canvas, hex, mix, pluck, starPoints, verticalGradient, wav } from './lib/raster.mjs';
+import { Canvas, hex, mix, starPoints, verticalGradient } from './lib/raster.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -18,8 +18,6 @@ function save(relative, buffer) {
   writeFileSync(file, buffer);
   console.log(`${relative}  ${(buffer.length / 1024).toFixed(1)} KB`);
 }
-
-const sum = (...voices) => (t) => voices.reduce((total, voice) => total + voice(t), 0);
 
 const DAWN_HIGH = hex('#14262B');
 const DAWN_MID = hex('#3C5148');
@@ -119,62 +117,5 @@ function dawnholdCover(width, height) {
   return canvas.toPng();
 }
 
-/** Noise that is the same on every run, so that the files do not change when nothing else did. */
-function steadyNoise(seed) {
-  let state = seed;
-  return () => {
-    state = (state * 1664525 + 1013904223) % 4294967296;
-    return state / 2147483648 - 1;
-  };
-}
-
-/** A held note with some brass in it. */
-function horn(frequency, start, length, volume = 0.3) {
-  return (t) => {
-    const local = t - start;
-    if (local < 0 || local > length) return 0;
-    const envelope = Math.min(1, local / 0.03) * Math.min(1, (length - local) / 0.08);
-    const phase = 2 * Math.PI * frequency * local;
-    return (Math.sin(phase) + 0.45 * Math.sin(phase * 2) + 0.22 * Math.sin(phase * 3)) * envelope * volume * 0.6;
-  };
-}
-
-/** A dull blow: a low tone that drops, and a burst of noise. */
-function thud(frequency, length, volume, seed) {
-  const noise = steadyNoise(seed);
-  return (t) => {
-    const tone = Math.sin(2 * Math.PI * (frequency - (frequency * 0.5 * t) / length) * t) * Math.exp((-6 * t) / length);
-    return (tone * 0.8 + noise() * Math.exp((-14 * t) / length) * 0.35) * volume;
-  };
-}
-
-/** Noise through a simple low-pass filter: stone and timber coming down. */
-function rumble(length, volume, seed) {
-  const noise = steadyNoise(seed);
-  let held = 0;
-  return (t) => {
-    held += (noise() - held) * 0.18;
-    return (held * 1.6 + Math.sin(2 * Math.PI * 58 * t) * 0.35) * Math.exp((-4.5 * t) / length) * volume;
-  };
-}
-
 save('assets/icon.png', dawnholdIcon(512));
 save('assets/cover.png', dawnholdCover(1280, 720));
-save('assets/select.wav', wav(0.05, pluck(880, 0, 0.05, 0.3)));
-save('assets/order.wav', wav(0.11, sum(pluck(520, 0, 0.07, 0.32), pluck(660, 0.035, 0.075, 0.28))));
-save('assets/attack.wav', wav(0.15, sum(pluck(330, 0, 0.1, 0.38), pluck(247, 0.045, 0.105, 0.34))));
-save('assets/place.wav', wav(0.2, thud(150, 0.2, 0.8, 3)));
-save('assets/deny.wav', wav(0.16, sum(pluck(196, 0, 0.16, 0.36), pluck(185, 0, 0.16, 0.36))));
-save('assets/ready.wav', wav(0.26, sum(pluck(587, 0, 0.12, 0.32), pluck(880, 0.08, 0.18, 0.32))));
-save('assets/built.wav', wav(0.36, sum(pluck(392, 0, 0.1, 0.36), pluck(523, 0.09, 0.1, 0.36), pluck(659, 0.18, 0.18, 0.36))));
-save('assets/upgrade.wav', wav(0.42, sum(pluck(659, 0, 0.12, 0.32), pluck(784, 0.08, 0.12, 0.32), pluck(1175, 0.16, 0.26, 0.32))));
-save('assets/era.wav', wav(1.1, sum(horn(294, 0, 0.26), horn(392, 0.22, 0.26), horn(587, 0.44, 0.66, 0.34), horn(294, 0.44, 0.66, 0.2))));
-save('assets/alarm.wav', wav(0.8, sum(horn(220, 0, 0.3, 0.36), horn(233, 0, 0.3, 0.14), horn(220, 0.4, 0.4, 0.36), horn(233, 0.4, 0.4, 0.14))));
-save('assets/hit.wav', wav(0.09, thud(210, 0.09, 0.7, 5)));
-save('assets/shot.wav', wav(0.09, (t) => Math.sin(2 * Math.PI * (1500 - 7000 * t) * t) * Math.exp(-32 * t) * 0.3));
-save('assets/fall.wav', wav(0.6, rumble(0.6, 0.7, 9)));
-save(
-  'assets/win.wav',
-  wav(1.5, sum(horn(392, 0, 0.22), horn(523, 0.2, 0.22), horn(659, 0.4, 0.22), horn(784, 0.6, 0.9, 0.34), horn(523, 0.6, 0.9, 0.2), horn(392, 0.6, 0.9, 0.16))),
-);
-save('assets/lose.wav', wav(1.4, sum(horn(392, 0, 0.3), horn(349, 0.3, 0.3), horn(294, 0.6, 0.3), horn(220, 0.9, 0.5, 0.34), horn(147, 0.9, 0.5, 0.2))));

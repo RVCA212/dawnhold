@@ -35,8 +35,12 @@ npm run build       # the pack, in .wylnn/
 - `src/index.tsx`: registers the game with Wylnn. `src/Game.tsx` is the game's root component.
 - `src/sim/`: the rules, with no drawing and no React: the map, commands, paths, vision, the rival
   clans and the save format. `defs.ts` has the numbers: what everything costs and how strong it is.
+- `src/daily.ts`: the daily battle, one match a day that is the same for every player. The date decides
+  the map and the rivals. `wylnn.json` describes its leaderboards, and `src/ui/Daily.tsx` shows them.
 - `src/draw/`: the map, buildings and figures, drawn with Skia.
 - `src/ui/`: the title screen, the panels on top of the map, gestures and the running match.
 - `test/`: unit tests.
-- `scripts/generate-artwork.mjs`: makes the images and the sounds of the cues in `assets/`.
-- `scripts/generate-music.mjs`: makes the music and the noises of the people. It needs a Mac with ffmpeg.
+- `scripts/generate-artwork.mjs`: makes the images in `assets/`.
+- `scripts/generate-music.mjs`: makes the music. It needs a Mac with ffmpeg.
+- `scripts/generate-sounds.mjs`: makes the sounds out of recordings of people, tools and instruments,
+  all in the public domain (CC0). It lists where each one comes from. It needs a Mac with ffmpeg.

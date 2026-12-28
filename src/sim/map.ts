@@ -50,18 +50,19 @@ export function fullAmount(terrain: number): number {
   return 0;
 }
 
-export function generateMap(seed: number, size: number = DEFAULT_MAP_SIZE, clans: number = 2): GeneratedMap {
+/** `corner` is where the first player starts: 0 to 3 quarter turns from the south-west. */
+export function generateMap(seed: number, size: number = DEFAULT_MAP_SIZE, clans: number = 2, corner: number = 0): GeneratedMap {
   // A seed can produce a map where water or forest cuts the clans off from each
   // other. Such a map is thrown away and the next seed is tried.
   for (let attempt = 0; attempt < 40; attempt += 1) {
-    const map = paintMap((seed + attempt * 7919) | 0, size, clans, false);
+    const map = paintMap((seed + attempt * 7919) | 0, size, clans, corner, false);
     if (isPlayable(map)) return map;
   }
-  return paintMap(seed | 0, size, clans, true);
+  return paintMap(seed | 0, size, clans, corner, true);
 }
 
 /** `plain` leaves out everything but the resources next to the bases; such a map is always playable. */
-function paintMap(seed: number, size: number, clans: number, plain: boolean): GeneratedMap {
+function paintMap(seed: number, size: number, clans: number, corner: number, plain: boolean): GeneratedMap {
   const source = { rngState: seed };
   const random = () => nextRandom(source);
   const between = (low: number, high: number) => low + Math.floor(random() * (high - low + 1));
@@ -77,8 +78,10 @@ function paintMap(seed: number, size: number, clans: number, plain: boolean): Ge
     const across = quarter(next);
     return clans === 2 ? [tile, across] : [tile, across, next, quarter(across)];
   };
+  let first: Point = { x: inset, y: size - 1 - inset };
+  for (let turns = corner; turns > 0; turns -= 1) first = quarter(first);
   // The corners in the order the players get them: the second player is always across from the first.
-  const corners = twins({ x: inset, y: size - 1 - inset });
+  const corners = twins(first);
   const home = corners[0]!;
 
   const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < size && y < size;

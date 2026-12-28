@@ -9,13 +9,16 @@
 import { BUILDING_HEIGHT, isSolid } from '../draw/buildings';
 import { DOWN, clampCamera, flatX, flatY, panBy, toWorld, zoomAt, type Camera } from '../draw/camera';
 import { RISE } from '../draw/mesh';
+import { MUZZLE, MUZZLE_HEIGHT, RECOIL } from '../draw/models';
 import { findSite } from '../sim/ai';
 import { buildingAt, canDeliver, canPlace, issue, orderForTap, type Command, type CommandResult } from '../sim/commands';
 import {
+  BLAST,
   BUILDINGS,
   CLAN_NAMES,
   ERA_ADVANCE,
   ERA_NAMES,
+  HOLD,
   RESOURCES,
   TECHS,
   TICK_RATE,
@@ -32,7 +35,7 @@ import {
 import { BERRIES, ORE, TREE, type Point } from '../sim/map';
 import { step } from '../sim/step';
 import { createVision, updateVision, type Vision } from '../sim/vision';
-import { inMap, isComplete, maxHp, queuedPopulation, tileAt, type Building, type GameEvent, type PlayerId, type Unit, type World } from '../sim/world';
+import { inMap, isComplete, maxHp, popLimit, queuedPopulation, tileAt, type Building, type GameEvent, type PlayerId, type Unit, type World } from '../sim/world';
 import type { Gesture } from './gestures';
 
 export interface Rect {
@@ -42,9 +45,9 @@ export interface Rect {
   height: number;
 }
 
-/** Something short-lived that is only there to be looked at. `age` and `life` are in seconds. */
+/** Something short-lived that is only there to be looked at. `age` and `life` are in seconds; below an age of 0 it is still to come. */
 export interface Effect {
-  kind: 'slash' | 'arrow' | 'ping' | 'fall';
+  kind: 'slash' | 'arrow' | 'ball' | 'blast' | 'ping' | 'fall';
   x0: number;
   y0: number;
   x1: number;
@@ -79,6 +82,7 @@ export type Cue =
   | 'alarm'
   | 'hit'
   | 'shot'
+  | 'cannon'
   | 'fall'
   | 'win'
   | 'lose';
@@ -96,6 +100,9 @@ export type Action =
   | { type: 'place' }
   | { type: 'cancelPlace' }
   | { type: 'stop' }
+  /** Bring all settlers into the selected hold, or let them out again. */
+  | { type: 'shelter' }
+  | { type: 'release' }
   | { type: 'arm'; mode: 'rally' | 'attackMove' }
   | { type: 'demolish' }
   | { type: 'unqueue'; index: number }
@@ -352,6 +359,14 @@ export function missing(session: Session, cost: Cost): Resource | null {
   return null;
 }
 
+/** What makes room for more people in the player's clan. */
+function roomAdvice(session: Session): string {
+  const { world, viewer } = session;
+  const limit = popLimit(world, viewer);
+  if (world.players[viewer].popCap < limit) return 'Build huts.';
+  return limit < HOLD.popLimit[2] ? 'Upgrade the hold to level 3.' : 'Your clan is at its largest.';
+}
+
 /** Says why a command was refused. */
 function explain(session: Session, result: CommandResult, cost: Cost, era: number, requires?: TechId): void {
   if (result.ok) return;
@@ -395,6 +410,19 @@ function moveGhost(session: Session, tx: number, ty: number): void {
 // ---------------------------------------------------------------------------
 // Time
 
+/** Fire and smoke at the mouth of a cannon on (x0, y0), a ball that flies to (x1, y1), and a blast when it lands. */
+function fireCannon(session: Session, x0: number, y0: number, x1: number, y1: number): void {
+  const distance = Math.hypot(x1 - x0, y1 - y0);
+  const share = distance > 0 ? Math.min(0.5, (MUZZLE - RECOIL) / distance) : 0;
+  const mouth = { x0: x0 + (x1 - x0) * share, y0: y0 + (y1 - y0) * share };
+  const flight = Math.max(0.1, distance / 24);
+  session.effects.push(
+    { kind: 'blast', ...mouth, x1: 0.35, y1: MUZZLE_HEIGHT, age: 0, life: 0.6, tone: 0 },
+    { kind: 'ball', ...mouth, x1, y1, age: 0, life: flight, tone: 0 },
+    { kind: 'blast', x0: x1, y0: y1, x1: BLAST.radius * 0.6, y1: 0.2, age: -flight, life: 0.8, tone: 0 },
+  );
+}
+
 function onEvent(session: Session, event: GameEvent): void {
   const { viewer, world } = session;
   switch (event.type) {
@@ -433,13 +461,18 @@ function onEvent(session: Session, event: GameEvent): void {
       break;
     case 'strike':
       if (!sees(session, event.x1, event.y1) && !sees(session, event.x0, event.y0)) break;
-      if (event.ranged) {
+      if (event.weapon === 'cannon') {
+        fireCannon(session, event.x0, event.y0, event.x1, event.y1);
+        if (onScreen(session, event.x0, event.y0) || onScreen(session, event.x1, event.y1)) cue(session, 'cannon', 0.14);
+        break;
+      }
+      if (event.weapon === 'arrow') {
         const distance = Math.hypot(event.x1 - event.x0, event.y1 - event.y0);
         session.effects.push({ kind: 'arrow', x0: event.x0, y0: event.y0, x1: event.x1, y1: event.y1, age: 0, life: Math.max(0.1, distance / 22), tone: 0 });
       } else {
         session.effects.push({ kind: 'slash', x0: event.x0, y0: event.y0, x1: event.x1, y1: event.y1, age: 0, life: 0.2, tone: 0 });
       }
-      if (onScreen(session, event.x1, event.y1)) cue(session, event.ranged ? 'shot' : 'hit', 0.14);
+      if (onScreen(session, event.x1, event.y1)) cue(session, event.weapon === 'arrow' ? 'shot' : 'hit', 0.14);
       break;
     case 'death':
       if (event.owner !== viewer && !sees(session, event.x, event.y)) break;
@@ -460,7 +493,7 @@ function onEvent(session: Session, event: GameEvent): void {
       session.changedTiles.push(event.tile);
       break;
     case 'crowded':
-      if (event.owner === viewer) toast(session, 'No room for more people. Build huts.', 'bad');
+      if (event.owner === viewer) toast(session, `No room for more people. ${roomAdvice(session)}`, 'bad');
       break;
     case 'fallen':
       toast(session, `The ${CLAN_NAMES[event.owner]} clan has fallen`, 'good');
@@ -564,7 +597,7 @@ function order(session: Session, x: number, y: number): void {
   const there = buildingAt(world, x, y);
   if (!vision.explored[tile] || (there && !knows(session, there))) {
     // The player does not know what is there: the units just go and look.
-    command = { type: 'move', unitIds: ids, x, y, attack: session.armed === 'attackMove' };
+    command = { type: 'move', unitIds: ids, x, y, attack: session.armed === 'attackMove', hunt: session.armed === 'attackMove' };
   } else {
     command = orderForTap(world, viewer, ids, x, y, (seen) => vision.visible[seen] === 1, session.armed === 'attackMove');
   }
@@ -757,12 +790,13 @@ export function ringed(session: Session): ReadonlySet<number> {
   return units.length > 0 ? new Set(units.map((unit) => unit.id)) : session.selectedUnits;
 }
 
-/** Where the selected units are walking to: one point for each group that was sent off together. */
+/** Where the selected units are walking to, or searching for enemies: one point for each group that was sent off together. */
 export function destinations(session: Session): Point[] {
   const points: Point[] = [];
   for (const { order } of selectedUnitList(session)) {
-    if (order.kind !== 'move' || !order.flag) continue;
-    const { x, y } = order.flag;
+    const flag = order.kind === 'hunt' ? order : order.kind === 'move' ? order.flag : undefined;
+    if (!flag) continue;
+    const { x, y } = flag;
     if (!points.some((point) => point.x === x && point.y === y)) points.push({ x, y });
   }
   return points;
@@ -903,6 +937,18 @@ export function act(session: Session, action: Action): void {
       cue(session, 'order');
       return;
 
+    case 'shelter':
+    case 'release': {
+      const result = issue(world, viewer, { type: action.type, buildingId: session.selectedBuilding });
+      if (!result.ok) {
+        toast(session, action.type === 'shelter' ? 'No settlers left to hide' : 'They cannot come out', 'bad');
+        cue(session, 'deny');
+        return;
+      }
+      cue(session, 'order');
+      return;
+    }
+
     case 'pick': {
       const def = BUILDINGS[action.building];
       if (def.era > player.era) return explain(session, { ok: false, why: 'era' }, def.cost, def.era);
@@ -943,7 +989,7 @@ export function act(session: Session, action: Action): void {
       const def = UNITS[action.unit];
       const result = issue(world, viewer, { type: 'train', buildingId: session.selectedBuilding, unit: action.unit });
       if (!result.ok) return explain(session, result, def.cost, def.era);
-      if (player.pop + queuedPopulation(world, viewer) > player.popCap) toast(session, 'No room yet. Build huts.', 'info');
+      if (player.pop + queuedPopulation(world, viewer) > player.popCap) toast(session, `No room yet. ${roomAdvice(session)}`, 'info');
       cue(session, 'order');
       return;
     }

@@ -1,6 +1,6 @@
 /**
- * A very small software rasterizer and PNG/WAV writer, used to generate the
- * artwork and sounds of the sample games and the app icon without adding any
+ * A very small software rasterizer and PNG writer, used to generate the
+ * artwork of the sample games and the app icon without adding any
  * image tooling to the repository.
  */
 import { crc32, deflateSync } from 'node:zlib';
@@ -180,43 +180,4 @@ export function starPoints(cx, cy, outer, inner, spikes = 5) {
 
 export function verticalGradient(top, bottom, height) {
   return (_x, y) => mix(top, bottom, Math.min(1, Math.max(0, y / height)));
-}
-
-/**
- * Renders mono 16-bit PCM. `voice(t)` returns a sample in -1..1 for time `t`
- * in seconds.
- */
-export function wav(seconds, voice, sampleRate = 22050) {
-  const count = Math.floor(seconds * sampleRate);
-  const data = Buffer.alloc(count * 2);
-  for (let i = 0; i < count; i += 1) {
-    const sample = Math.max(-1, Math.min(1, voice(i / sampleRate)));
-    data.writeInt16LE(Math.round(sample * 32767), i * 2);
-  }
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(36 + data.length, 4);
-  header.write('WAVE', 8, 'ascii');
-  header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // PCM
-  header.writeUInt16LE(1, 22); // mono
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36, 'ascii');
-  header.writeUInt32LE(data.length, 40);
-  return Buffer.concat([header, data]);
-}
-
-/** A tone with a quick attack and exponential decay. */
-export function pluck(frequency, start, length, volume = 0.5) {
-  return (t) => {
-    const local = t - start;
-    if (local < 0 || local > length) return 0;
-    const attack = Math.min(1, local / 0.005);
-    const decay = Math.exp((-5 * local) / length);
-    return Math.sin(2 * Math.PI * frequency * local) * attack * decay * volume;
-  };
 }

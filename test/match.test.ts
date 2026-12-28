@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { issue, orderForTap } from '../src/sim/commands';
-import { BUILDINGS, ERA_ADVANCE, TECHS, TICK_RATE, UNITS, carryCapacity, unitDamage } from '../src/sim/defs';
+import { BLAST, BUILDINGS, ERA_ADVANCE, TECHS, TICK_RATE, TOWER, UNITS, carryCapacity, towerRange, unitDamage } from '../src/sim/defs';
 import { BERRIES, ORE, TREE } from '../src/sim/map';
-import { addBuilding, addUnit, index, tileAt, type World } from '../src/sim/world';
+import { step } from '../src/sim/step';
+import { addBuilding, addUnit, index, tileAt, type Unit, type World } from '../src/sim/world';
 import { flatWorld, holdOf, run, settlersOf } from './helpers';
 
 const seconds = (value: number) => Math.round(value * TICK_RATE);
@@ -487,7 +488,7 @@ describe('fighting', () => {
     const target = addUnit(world, 1, 'settler', 22.5, 20.5);
     issue(world, 0, { type: 'attack', unitIds: [ranger.id], targetId: target.id });
     const events = run(world, seconds(3));
-    expect(events).toContainEqual(expect.objectContaining({ type: 'strike', ranged: true }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'strike', weapon: 'arrow' }));
     expect(Math.hypot(ranger.x - target.x, ranger.y - target.y)).toBeGreaterThan(3);
   });
 
@@ -512,6 +513,65 @@ describe('fighting', () => {
       return BUILDINGS.hut.hp - Math.max(0, hut.hp);
     };
     expect(damageBy('breaker')).toBeGreaterThan(damageBy('warden') * 5);
+  });
+
+  it('lets a cannon hit troops and buildings from further than a watchtower can shoot', () => {
+    const best = { techs: ['fletching1', 'fletching2'] as const };
+    expect(UNITS.breaker.range).toBeGreaterThan(towerRange(best, TOWER.range.length));
+    // A unit does not shoot at what it cannot see, also at the edge of its reach.
+    expect(UNITS.breaker.sight).toBeGreaterThan(UNITS.breaker.range + UNITS.breaker.radius + UNITS.rider.radius);
+
+    const world = flatWorld(40);
+    const cannon = addUnit(world, 0, 'breaker', 12.5, 20.5);
+    const tower = addBuilding(world, 1, 'watchtower', 20, 20, true);
+    const events = run(world, seconds(3 * UNITS.breaker.cooldown));
+    expect(world.buildingsById.has(tower.id)).toBe(false);
+    expect(cannon).toMatchObject({ x: 12.5, y: 20.5, hp: UNITS.breaker.hp });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'strike', weapon: 'cannon' }));
+
+    const warden = addUnit(world, 1, 'warden', 20.5, 20.5);
+    run(world, seconds(UNITS.breaker.cooldown));
+    expect(warden.hp).toBeLessThan(UNITS.warden.hp);
+  });
+
+  it('hurts the enemies around the place where a cannonball lands, but not friends and those further off', () => {
+    const world = flatWorld(40);
+    const cannon = addUnit(world, 0, 'breaker', 12.5, 20.5);
+    const target = addUnit(world, 1, 'rider', 19.5, 20.5);
+    const near = addUnit(world, 1, 'rider', 20.4, 20.5);
+    const far = addUnit(world, 1, 'rider', 19.5, 23.5);
+    const friend = addUnit(world, 0, 'rider', 19.5, 19.6);
+    issue(world, 0, { type: 'attack', unitIds: [cannon.id], targetId: target.id });
+    step(world);
+    const lost = (unit: Unit) => UNITS[unit.type].hp - unit.hp;
+    const { damage } = UNITS.breaker;
+    const { armor } = UNITS.rider;
+    // The friend has struck the target or the one beside it as well.
+    expect(lost(target) + lost(near)).toBeGreaterThanOrEqual(damage - armor + damage * BLAST.share - armor);
+    expect(lost(near)).toBeGreaterThanOrEqual(damage * BLAST.share - armor);
+    expect(lost(near)).toBeLessThan(lost(target));
+    expect(lost(far)).toBe(0);
+    expect(lost(friend)).toBeLessThan(damage * BLAST.share - armor);
+  });
+
+  it('sends the help of a computer clan to the attacker, which can be far from what it hits', () => {
+    const world = flatWorld(40);
+    const hut = addBuilding(world, 1, 'hut', 20, 20, true);
+    const cannon = addUnit(world, 0, 'breaker', 12.5, 20.5);
+    issue(world, 0, { type: 'attack', unitIds: [cannon.id], targetId: hut.id });
+    const events = run(world, 1);
+    expect(world.players[1]).toMatchObject({ lastAttackedTick: world.tick, lastAttackedX: cannon.x, lastAttackedY: cannon.y });
+    // The alarm of a player still shows what was hit.
+    expect(events).toContainEqual({ type: 'attacked', owner: 1, x: 21, y: 21 });
+  });
+
+  it('lets riders who get to a cannon that stands alone bring it down', () => {
+    const world = flatWorld(40);
+    const cannon = addUnit(world, 0, 'breaker', 12.5, 20.5);
+    const riders = [19.5, 21.5].map((y) => addUnit(world, 1, 'rider', 21, y));
+    run(world, seconds(20));
+    expect(world.unitsById.has(cannon.id)).toBe(false);
+    expect(riders.some((rider) => rider.hp > 0)).toBe(true);
   });
 
   it('ends the match when a hold falls', () => {

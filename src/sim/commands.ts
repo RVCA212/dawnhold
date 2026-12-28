@@ -22,6 +22,7 @@ import { GRASS, type Point } from './map';
 import { lineClear } from './path';
 import {
   addBuilding,
+  buildingCenter,
   canAfford,
   fieldRoom,
   fieldWorkers,
@@ -46,8 +47,10 @@ import {
 } from './world';
 
 export type Command =
-  | { type: 'move'; unitIds: number[]; x: number; y: number; attack: boolean }
-  | { type: 'attack'; unitIds: number[]; targetId: number }
+  /** Walk to a point. With `attack`, fighters fight on the way; with `hunt` as well, they then search the land around it for more. */
+  | { type: 'move'; unitIds: number[]; x: number; y: number; attack: boolean; hunt?: boolean }
+  /** Fight one enemy. With `hunt`, fighters then search the land around it for more. */
+  | { type: 'attack'; unitIds: number[]; targetId: number; hunt?: boolean }
   | { type: 'gather'; unitIds: number[]; tile: number }
   /** Work at a field or a mine. */
   | { type: 'farm'; unitIds: number[]; fieldId: number }
@@ -58,10 +61,14 @@ export type Command =
   /** Place a new building and send these settlers to build it. */
   | { type: 'place'; unitIds: number[]; building: BuildingType; tx: number; ty: number }
   | { type: 'stop'; unitIds: number[] }
+  /** Bring all settlers into the hold, where nobody can hurt them. */
+  | { type: 'shelter'; buildingId: number }
+  /** Let the settlers out of the hold, back to what they did before. */
+  | { type: 'release'; buildingId: number }
   | { type: 'train'; buildingId: number; unit: UnitType }
   | { type: 'research'; buildingId: number; tech: TechId }
   | { type: 'advance'; buildingId: number }
-  /** Raise a field or a watchtower to its next level. */
+  /** Raise a building to its next level, if it has one (see LEVEL_UPS). */
   | { type: 'upgrade'; buildingId: number }
   /** Give one lot of a resource for some of another at a market. */
   | { type: 'trade'; buildingId: number; give: Resource; get: Resource }
@@ -141,13 +148,29 @@ function walkablePoint(world: World, x: number, y: number): Point {
   return { x: (tile % world.size) + 0.5, y: Math.floor(tile / world.size) + 0.5 };
 }
 
-function sendTo(world: World, units: Unit[], x: number, y: number, attack: boolean): void {
+/** The orders that take a group to (x, y), one for each unit. */
+function marchOrders(world: World, units: Unit[], x: number, y: number, attack: boolean, hunt: boolean): Order[] {
   const point = walkablePoint(world, x, y);
   const slots = formationSlots(world, point.x, point.y, units.length);
-  units.forEach((unit, at) => {
+  return units.map((unit, at) => {
     const slot = slots[at]!;
-    setOrder(unit, { kind: 'move', x: slot.x, y: slot.y, attack: attack && UNITS[unit.type].cls !== 'worker', flag: { x, y } });
+    const fights = attack && UNITS[unit.type].cls !== 'worker';
+    const order: Order = { kind: 'move', x: slot.x, y: slot.y, attack: fights, flag: { x, y } };
+    return fights && hunt ? { ...order, hunt } : order;
   });
+}
+
+function sendTo(world: World, units: Unit[], x: number, y: number, attack: boolean, hunt: boolean = false): void {
+  const orders = marchOrders(world, units, x, y, attack, hunt);
+  units.forEach((unit, at) => setOrder(unit, orders[at]!));
+}
+
+/** What a settler that is called into the hold goes back to later: its work, or nothing. */
+function workToResume(order: Order): Order {
+  if (order.kind === 'build') return order;
+  // Without a source it was only bringing in a load, and it takes that along.
+  if (order.kind === 'gather' && (order.tile !== -1 || order.fieldId !== 0)) return { ...order, phase: 'go' };
+  return { kind: 'idle' };
 }
 
 /** True when every tile under a new building of this type at (tx, ty) is open land without a building. */
@@ -202,7 +225,7 @@ export function issue(world: World, owner: PlayerId, command: Command): CommandR
     case 'move': {
       const units = ownUnits(world, owner, command.unitIds);
       if (units.length === 0) return refuse('invalid');
-      sendTo(world, units, command.x, command.y, command.attack);
+      sendTo(world, units, command.x, command.y, command.attack, command.hunt);
       return OK;
     }
 
@@ -211,12 +234,54 @@ export function issue(world: World, owner: PlayerId, command: Command): CommandR
       return OK;
     }
 
+    case 'shelter': {
+      const hold = ownBuilding(world, owner, command.buildingId);
+      if (!hold || hold.type !== 'hold') return refuse('invalid');
+      const settlers = world.units.filter((unit) => unit.owner === owner && unit.type === 'settler' && unit.hp > 0 && unit.order.kind !== 'shelter');
+      if (settlers.length === 0) return refuse('invalid');
+      for (const unit of settlers) setOrder(unit, { kind: 'shelter', buildingId: hold.id, resume: workToResume(unit.order) });
+      return OK;
+    }
+
+    case 'release': {
+      const hold = ownBuilding(world, owner, command.buildingId);
+      if (!hold) return refuse('invalid');
+      const inside = hold.sheltered;
+      const coming = world.units.filter((unit) => unit.owner === owner && unit.hp > 0 && unit.order.kind === 'shelter');
+      if (inside.length + coming.length === 0) return refuse('invalid');
+      if (inside.length > 0) {
+        const center = buildingCenter(hold);
+        const door = nearestOpenTile(world, center.x, center.y, 12);
+        if (door === -1) return refuse('blocked');
+        const slots = formationSlots(world, (door % world.size) + 0.5, Math.floor(door / world.size) + 0.5, inside.length);
+        inside.forEach((unit, at) => {
+          unit.x = unit.px = slots[at]!.x;
+          unit.y = unit.py = slots[at]!.y;
+          world.units.push(unit);
+          world.unitsById.set(unit.id, unit);
+        });
+        hold.sheltered = [];
+      }
+      for (const unit of [...inside, ...coming]) {
+        if (unit.order.kind === 'shelter') setOrder(unit, unit.order.resume);
+      }
+      return OK;
+    }
+
     case 'attack': {
-      const target = world.unitsById.get(command.targetId) ?? world.buildingsById.get(command.targetId);
+      const enemy = world.unitsById.get(command.targetId);
+      const building = world.buildingsById.get(command.targetId);
+      const target = enemy ?? building;
       if (!target || target.owner === owner || target.hp <= 0) return refuse('invalid');
       const units = ownUnits(world, owner, command.unitIds);
       if (units.length === 0) return refuse('invalid');
       for (const unit of units) setOrder(unit, { kind: 'attack', targetId: target.id });
+      if (command.hunt) {
+        const fighters = units.filter((unit) => UNITS[unit.type].cls !== 'worker');
+        const { x, y } = building ? buildingCenter(building) : enemy!;
+        const orders = marchOrders(world, fighters, x, y, true, true);
+        fighters.forEach((unit, at) => setOrder(unit, { kind: 'attack', targetId: target.id, then: orders[at]! }));
+      }
       return OK;
     }
 
@@ -430,7 +495,8 @@ export function canDeliver(unit: Unit, building: Building): boolean {
  * enemy, gather from a resource, build, work a field or a mine, bring in a load, or walk there. `sees` says
  * whether the player can currently see a tile, so that a tap cannot find
  * enemies in the dark. A walk is a plain one, without fights on the way, unless
- * `attackMove` is on; that also sends settlers along in place of to work.
+ * `attackMove` is on; that also sends settlers along in place of to work, and
+ * has the fighters search the land around the tap for more enemies.
  */
 export function orderForTap(
   world: World,
@@ -445,14 +511,15 @@ export function orderForTap(
   if (units.length === 0 || !inMap(world, Math.floor(x), Math.floor(y))) return null;
   const ids = units.map((unit) => unit.id);
   const settlers = units.filter((unit) => unit.type === 'settler');
+  const hunt = attackMove ? { hunt: true } : {};
 
   const enemy = unitNear(world, x, y, 0.45, (unit) => unit.owner !== owner && sees(tileAt(world, unit.x, unit.y)));
-  if (enemy) return { type: 'attack', unitIds: ids, targetId: enemy.id };
+  if (enemy) return { type: 'attack', unitIds: ids, targetId: enemy.id, ...hunt };
 
   const tile = tileAt(world, x, y);
   const building = buildingAt(world, x, y);
   if (building) {
-    if (building.owner !== owner) return { type: 'attack', unitIds: ids, targetId: building.id };
+    if (building.owner !== owner) return { type: 'attack', unitIds: ids, targetId: building.id, ...hunt };
     if (settlers.length > 0 && !attackMove) {
       const settlerIds = settlers.map((unit) => unit.id);
       if (!isComplete(building) || building.hp < maxHp(building)) {
@@ -461,11 +528,11 @@ export function orderForTap(
       if (WORKPLACES[building.type]) return { type: 'farm', unitIds: settlerIds, fieldId: building.id };
       if (settlers.some((unit) => canDeliver(unit, building))) return { type: 'deliver', unitIds: settlerIds, buildingId: building.id };
     }
-    return { type: 'move', unitIds: ids, x, y, attack: attackMove };
+    return { type: 'move', unitIds: ids, x, y, attack: attackMove, ...hunt };
   }
 
   if (settlers.length > 0 && !attackMove && resourceOfTerrain(world.terrain[tile]!) && world.amount[tile]! > 0) {
     return { type: 'gather', unitIds: ids, tile };
   }
-  return { type: 'move', unitIds: ids, x, y, attack: attackMove };
+  return { type: 'move', unitIds: ids, x, y, attack: attackMove, ...hunt };
 }

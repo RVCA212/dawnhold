@@ -22,8 +22,8 @@ import {
 } from '../sim/defs';
 import { isQueued } from '../sim/commands';
 import { queueTicksNeeded } from '../sim/step';
-import { fieldRoom, fieldWorkers, isComplete, maxHp, tradeReturn, type Building, type QueueItem, type Unit } from '../sim/world';
-import { ATTACK_MOVE_INFO, RALLY_INFO, buildingInfo, eraInfo, levelInfo, techInfo, unitInfo, type Info } from './info';
+import { arrowsOf, fieldRoom, fieldWorkers, isComplete, maxHp, tradeReturn, type Building, type QueueItem, type Unit } from '../sim/world';
+import { ATTACK_MOVE_INFO, RALLY_INFO, RELEASE_INFO, SHELTER_INFO, buildingInfo, eraInfo, levelInfo, techInfo, unitInfo, type Info } from './info';
 import { missing, selectedBuildingOf, selectedUnitList, type Action, type Session, type Toast } from './session';
 
 export interface CostPart {
@@ -93,7 +93,7 @@ const PLURALS: Record<UnitType, string> = {
   warden: 'Spearmen',
   ranger: 'Archers',
   rider: 'Riders',
-  breaker: 'Siege Rams',
+  breaker: 'Cannons',
 };
 
 function costParts(session: Session, cost: Cost): CostPart[] {
@@ -139,8 +139,12 @@ function doing(unit: Unit): string {
       return 'On the way';
     case 'attack':
       return 'Attacking';
+    case 'hunt':
+      return unit.targetId !== 0 ? 'Attacking' : 'Searching for enemies';
     case 'build':
       return 'Building';
+    case 'shelter':
+      return 'Going to hide in the hold';
     case 'gather':
       if (unit.order.fieldId !== 0) return unit.order.resource === 'ore' ? 'Working in a mine' : 'Working a field';
       return `Bringing in ${unit.order.resource}`;
@@ -152,6 +156,13 @@ function fieldDetail(session: Session, field: Building): string {
   const room = fieldRoom(field);
   if (workers === 0) return `No settler here. Select one, then tap the ${field.type}.`;
   return room === 1 ? 'A settler works here.' : `${workers} of ${room} settlers work here.`;
+}
+
+function holdDetail(hold: Building): string {
+  const count = hold.sheltered.length;
+  if (count === 0) return BUILDINGS.hold.blurb;
+  const hidden = count === 1 ? '1 settler hides here' : `${count} settlers hide here`;
+  return arrowsOf(hold) > 0 ? `${hidden}. The hold shoots arrows.` : `${hidden}.`;
 }
 
 function choosesBuilding(session: Session, units: Unit[]): boolean {
@@ -172,7 +183,7 @@ function unitButtons(session: Session, units: Unit[]): HudButton[] {
   if (units.some((unit) => unit.type === 'settler')) buttons.push(button('build', { type: 'menu', menu: 'build' }, 'Build', { tone: 'go' }));
   buttons.push(button('stop', { type: 'stop' }, 'Stop'));
   if (units.some((unit) => unit.type !== 'settler')) {
-    buttons.push(button('attackMove', { type: 'arm', mode: 'attackMove' }, 'Attack move', { note: 'fight on way', lit: session.armed === 'attackMove', info: { ...ATTACK_MOVE_INFO, cost: [] } }));
+    buttons.push(button('attackMove', { type: 'arm', mode: 'attackMove' }, 'Attack move', { note: 'find and fight', lit: session.armed === 'attackMove', info: { ...ATTACK_MOVE_INFO, cost: [] } }));
   }
   return buttons;
 }
@@ -184,7 +195,7 @@ function buildingButtons(session: Session, building: Building): HudButton[] {
   const buttons: HudButton[] = [];
   if (isComplete(building)) {
     for (const unit of def.trains) {
-      buttons.push(priced(session, unit, { type: 'train', unit }, UNITS[unit].name, UNITS[unit].cost, UNITS[unit].era, unitInfo(player, unit)));
+      buttons.push(priced(session, unit, { type: 'train', unit }, UNITS[unit].name, UNITS[unit].cost, UNITS[unit].era, unitInfo(player, unit, building.level)));
     }
     for (const tech of def.techs) {
       const info = TECHS[tech];
@@ -214,6 +225,14 @@ function buildingButtons(session: Session, building: Building): HudButton[] {
       const priceTag = priced(session, 'advance', { type: 'advance' }, ERA_NAMES[player.era + 1]!, next.cost, player.era, eraInfo(player));
       buttons.push(isQueued(world, viewer, (item) => item.kind === 'era') ? inProgress(priceTag) : { ...priceTag, tone: 'go' });
     }
+    if (building.type === 'hold') {
+      const settlers = world.units.filter((unit) => unit.owner === viewer && unit.type === 'settler');
+      const coming = settlers.filter((unit) => unit.order.kind === 'shelter').length;
+      buttons.push(button('shelter', { type: 'shelter' }, 'Hide settlers', { note: 'in the hold', dim: coming === settlers.length, info: { ...SHELTER_INFO, cost: [] } }));
+      if (building.sheltered.length + coming > 0) {
+        buttons.push(button('release', { type: 'release' }, 'Back to work', { tone: 'go', info: { ...RELEASE_INFO, cost: [] } }));
+      }
+    }
     if (def.trains.length > 0) {
       buttons.push(button('rally', { type: 'arm', mode: 'rally' }, 'Rally', { note: 'tap the map', lit: session.armed === 'rally', info: { ...RALLY_INFO, cost: [] } }));
     }
@@ -224,7 +243,7 @@ function buildingButtons(session: Session, building: Building): HudButton[] {
   return buttons;
 }
 
-function clock(ticks: number): string {
+export function clock(ticks: number): string {
   const seconds = Math.floor(ticks / TICK_RATE);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
@@ -286,14 +305,14 @@ export function buildHud(session: Session): HudModel {
     if (units.length === 1) {
       const def = UNITS[first.type];
       hud.title = def.name;
-      hud.detail = first.type === 'settler' ? doing(first) : def.blurb;
-      hud.health = first.hp / def.hp;
+      hud.detail = first.type === 'settler' || first.order.kind === 'hunt' ? doing(first) : def.blurb;
+      hud.health = first.hp / first.maxHp;
     } else {
       const counts = new Map<UnitType, number>();
       let health = 0;
       for (const unit of units) {
         counts.set(unit.type, (counts.get(unit.type) ?? 0) + 1);
-        health += unit.hp / UNITS[unit.type].hp;
+        health += unit.hp / unit.maxHp;
       }
       hud.title = counts.size === 1 ? `${units.length} ${PLURALS[first.type]}` : `${units.length} units`;
       hud.detail = counts.size === 1 ? UNITS[first.type].blurb : [...counts].map(([type, count]) => `${count} ${count === 1 ? UNITS[type].name : PLURALS[type]}`).join(', ');
@@ -316,7 +335,7 @@ export function buildHud(session: Session): HudModel {
     } else {
       hud.health = building.hp / maxHp(building);
       if (LEVEL_UPS[building.type]) hud.title = `${def.name}, level ${building.level}`;
-      hud.detail = WORKPLACES[building.type] ? fieldDetail(session, building) : def.blurb;
+      hud.detail = WORKPLACES[building.type] ? fieldDetail(session, building) : building.type === 'hold' ? holdDetail(building) : def.blurb;
       const needed = queueTicksNeeded(world, building);
       hud.queue = building.queue.map((item, at) => ({
         label: queueLabel(session, building, item),

@@ -1,101 +1,136 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PixelRatio, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { Canvas, Picture, createPicture, type SkImage, type SkPicture } from '@shopify/react-native-skia';
-import { audio, haptics, onPause, storage, useGameLoop, usePersistentState, useSafeAreaInsets, type Insets } from '@wylnn/sdk';
-import alarmSound from '../assets/alarm.wav';
+import { audio, haptics, onPause, online, storage, useGameLoop, usePersistentState, useSafeAreaInsets, type Insets } from '@wylnn/sdk';
+import alarmSound from '../assets/alarm.m4a';
 import attackSound from '../assets/attack.wav';
-import builtSound from '../assets/built.wav';
+import builtSound from '../assets/built.m4a';
+import cannon1Sound from '../assets/cannon1.wav';
+import cannon2Sound from '../assets/cannon2.wav';
 import chop1Sound from '../assets/chop1.wav';
 import chop2Sound from '../assets/chop2.wav';
+import chop3Sound from '../assets/chop3.wav';
 import denySound from '../assets/deny.wav';
-import eraSound from '../assets/era.wav';
-import fallSound from '../assets/fall.wav';
+import effort1Sound from '../assets/effort1.wav';
+import effort2Sound from '../assets/effort2.wav';
+import effort3Sound from '../assets/effort3.wav';
+import effort4Sound from '../assets/effort4.wav';
+import eraSound from '../assets/era.m4a';
+import fallSound from '../assets/fall.m4a';
 import hammer1Sound from '../assets/hammer1.wav';
 import hammer2Sound from '../assets/hammer2.wav';
-import hitSound from '../assets/hit.wav';
-import hoovesSound from '../assets/hooves.wav';
+import hammer3Sound from '../assets/hammer3.wav';
+import hammer4Sound from '../assets/hammer4.wav';
+import hit1Sound from '../assets/hit1.wav';
+import hit2Sound from '../assets/hit2.wav';
+import hit3Sound from '../assets/hit3.wav';
+import hm1Sound from '../assets/hm1.m4a';
+import hm2Sound from '../assets/hm2.m4a';
+import hooves1Sound from '../assets/hooves1.wav';
+import hooves2Sound from '../assets/hooves2.wav';
+import hooves3Sound from '../assets/hooves3.wav';
 import humSound from '../assets/hum.m4a';
 import laughSound from '../assets/laugh.m4a';
-import loseSound from '../assets/lose.wav';
-import marchSound from '../assets/march.wav';
+import loseSound from '../assets/lose.m4a';
+import march1Sound from '../assets/march1.wav';
+import march2Sound from '../assets/march2.wav';
 import orderSound from '../assets/order.wav';
 import pick1Sound from '../assets/pick1.wav';
 import pick2Sound from '../assets/pick2.wav';
+import pick3Sound from '../assets/pick3.wav';
 import placeSound from '../assets/place.wav';
-import readySound from '../assets/ready.wav';
+import readySound from '../assets/ready.m4a';
 import selectSound from '../assets/select.wav';
-import shotSound from '../assets/shot.wav';
-import shout1Sound from '../assets/shout1.wav';
-import shout2Sound from '../assets/shout2.wav';
+import shot1Sound from '../assets/shot1.wav';
+import shot2Sound from '../assets/shot2.wav';
 import talk1Sound from '../assets/talk1.m4a';
 import talk2Sound from '../assets/talk2.m4a';
+import talk3Sound from '../assets/talk3.m4a';
+import talk4Sound from '../assets/talk4.m4a';
 import themeMusic from '../assets/theme.m4a';
-import upgradeSound from '../assets/upgrade.wav';
-import winSound from '../assets/win.wav';
+import upgradeSound from '../assets/upgrade.m4a';
+import winSound from '../assets/win.m4a';
+import { dailyBattle, loadDaily, loadWin, winOf, type DailyMatch, type DailyWin, type SavedDaily } from './daily';
 import { createBrushes, type Brushes } from './draw/brushes';
 import { drawFrame, makeFogImage, makeMapImage } from './draw/scene';
 import { createSprites, type Sprites } from './draw/sprites';
 import { createTerrainCache, invalidateTile } from './draw/terrain';
 import { createAi, type AiLevel } from './sim/ai';
-import { loadMatch, saveMatch } from './sim/save';
+import { loadMatch, saveMatch, type SavedMatch } from './sim/save';
 import { createWorld, type World } from './sim/world';
 import { createRecognizer, type Touch } from './ui/gestures';
 import { Hud } from './ui/Hud';
 import { buildHud, type HudModel } from './ui/hudModel';
 import { createListener, listen, type Noise } from './ui/noises';
 import { act, advance, createSession, handleGesture, layout, type Action, type Cue, type Rect, type Session } from './ui/session';
-import { Result, Title, type Opponents } from './ui/Title';
+import { Result, Title, type Opponents, type Sent } from './ui/Title';
 
 /** Save data key of the match in progress. */
 const MATCH_KEY = 'match';
+/** The same for the daily battle, so that neither match replaces the other. */
+const DAILY_KEY = 'daily';
+/** A daily win that is on its way to the leaderboards. */
+const WIN_KEY = 'dailyWin';
 const SAVE_EVERY_SECONDS = 30;
 /** The panels are brought up to date this often, and at once when the player does something. */
 const HUD_EVERY_SECONDS = 0.25;
 const MINIMAP_EVERY_SECONDS = 0.5;
 
 /** What the player hears and feels for each cue of a match. */
-const CUES: Record<Cue, { sound: number; volume: number; feel?: () => void }> = {
-  select: { sound: selectSound, volume: 0.35, feel: () => haptics.selection() },
-  order: { sound: orderSound, volume: 0.5, feel: () => haptics.impact('light') },
-  attack: { sound: attackSound, volume: 0.55, feel: () => haptics.impact('medium') },
-  place: { sound: placeSound, volume: 0.6, feel: () => haptics.impact('medium') },
-  deny: { sound: denySound, volume: 0.5, feel: () => haptics.notify('error') },
-  ready: { sound: readySound, volume: 0.45 },
-  built: { sound: builtSound, volume: 0.55, feel: () => haptics.impact('light') },
-  upgrade: { sound: upgradeSound, volume: 0.55 },
-  era: { sound: eraSound, volume: 0.7, feel: () => haptics.notify('success') },
-  alarm: { sound: alarmSound, volume: 0.7, feel: () => haptics.notify('warning') },
-  hit: { sound: hitSound, volume: 0.3 },
-  shot: { sound: shotSound, volume: 0.25 },
-  fall: { sound: fallSound, volume: 0.5 },
-  win: { sound: winSound, volume: 0.8, feel: () => haptics.notify('success') },
-  lose: { sound: loseSound, volume: 0.8, feel: () => haptics.notify('error') },
+const CUES: Record<Cue, { sounds: readonly number[]; volume: number; feel?: () => void }> = {
+  select: { sounds: [selectSound], volume: 0.35, feel: () => haptics.selection() },
+  order: { sounds: [orderSound], volume: 0.5, feel: () => haptics.impact('light') },
+  attack: { sounds: [attackSound], volume: 0.55, feel: () => haptics.impact('medium') },
+  place: { sounds: [placeSound], volume: 0.6, feel: () => haptics.impact('medium') },
+  deny: { sounds: [denySound], volume: 0.5, feel: () => haptics.notify('error') },
+  ready: { sounds: [readySound], volume: 0.45 },
+  built: { sounds: [builtSound], volume: 0.55, feel: () => haptics.impact('light') },
+  upgrade: { sounds: [upgradeSound], volume: 0.55 },
+  era: { sounds: [eraSound], volume: 0.7, feel: () => haptics.notify('success') },
+  alarm: { sounds: [alarmSound], volume: 0.7, feel: () => haptics.notify('warning') },
+  hit: { sounds: [hit1Sound, hit2Sound, hit3Sound], volume: 0.3 },
+  shot: { sounds: [shot1Sound, shot2Sound], volume: 0.25 },
+  cannon: { sounds: [cannon1Sound, cannon2Sound], volume: 0.5 },
+  fall: { sounds: [fallSound], volume: 0.5 },
+  win: { sounds: [winSound], volume: 0.8, feel: () => haptics.notify('success') },
+  lose: { sounds: [loseSound], volume: 0.8, feel: () => haptics.notify('error') },
 };
 
 /** The player's choice on the title screen. Haptics stay on without the sounds. */
 let soundsOn = true;
 
+/** The sound that was last played from each list. */
+const lastPicked = new Map<readonly number[], number>();
+
+/** Picks one of the sounds, but not the one that was played last: that would sound like a machine. */
+function pickSound(sounds: readonly number[]): number {
+  const others = sounds.length > 1 ? sounds.filter((sound) => sound !== lastPicked.get(sounds)) : sounds;
+  const sound = others[Math.floor(Math.random() * others.length)]!;
+  lastPicked.set(sounds, sound);
+  return sound;
+}
+
 function playCue(cue: Cue): void {
   const entry = CUES[cue];
-  if (soundsOn) audio.play(entry.sound, { volume: entry.volume });
+  if (soundsOn) audio.play(pickSound(entry.sounds), { volume: entry.volume });
   entry.feel?.();
 }
 
 /** The noises of the people on the map. One of the sounds is picked each time. They stay under the cues. */
 const NOISES: Record<Noise, { sounds: readonly number[]; volume: number }> = {
-  chop: { sounds: [chop1Sound, chop2Sound], volume: 0.08 },
-  pick: { sounds: [pick1Sound, pick2Sound], volume: 0.06 },
-  hammer: { sounds: [hammer1Sound, hammer2Sound], volume: 0.28 },
-  march: { sounds: [marchSound], volume: 0.22 },
-  hooves: { sounds: [hoovesSound], volume: 0.3 },
-  talk: { sounds: [talk1Sound, talk2Sound, laughSound, humSound], volume: 0.25 },
-  shout: { sounds: [shout1Sound, shout2Sound], volume: 0.25 },
+  chop: { sounds: [chop1Sound, chop2Sound, chop3Sound], volume: 0.12 },
+  pick: { sounds: [pick1Sound, pick2Sound, pick3Sound], volume: 0.1 },
+  hammer: { sounds: [hammer1Sound, hammer2Sound, hammer3Sound, hammer4Sound], volume: 0.25 },
+  march: { sounds: [march1Sound, march2Sound], volume: 0.22 },
+  hooves: { sounds: [hooves1Sound, hooves2Sound, hooves3Sound], volume: 0.3 },
+  talk: { sounds: [talk1Sound, talk2Sound, talk3Sound, talk4Sound, hm1Sound, hm2Sound, laughSound, humSound], volume: 0.22 },
+  effort: { sounds: [effort1Sound, effort2Sound, effort3Sound, effort4Sound], volume: 0.18 },
 };
 
 function playNoise(noise: Noise, loudness: number): void {
   if (!soundsOn) return;
   const { sounds, volume } = NOISES[noise];
-  audio.play(sounds[Math.floor(Math.random() * sounds.length)]!, { volume: volume * loudness });
+  audio.play(pickSound(sounds), { volume: volume * loudness });
 }
 
 const MUSIC_VOLUME = 0.2;
@@ -142,13 +177,14 @@ interface BoardProps {
   width: number;
   height: number;
   insets: Insets;
+  onSave: (match: SavedMatch) => void;
   onOver: () => void;
   /** The player has held a button down for the first time. */
   onHeld: () => void;
 }
 
 /** A match on screen: the map, the touches on it and the panels over it. */
-function Board({ session, brushes, sprites, live, width, height, insets, onOver, onHeld }: BoardProps) {
+function Board({ session, brushes, sprites, live, width, height, insets, onSave, onOver, onHeld }: BoardProps) {
   const art = useMemo(() => ({ brushes, sprites, terrain: createTerrainCache(session.world.size) }), [brushes, sprites, session]);
   const recognizer = useMemo(createRecognizer, []);
   const listener = useMemo(createListener, []);
@@ -169,10 +205,8 @@ function Board({ session, brushes, sprites, live, width, height, insets, onOver,
 
   const save = useCallback(() => {
     if (!live || session.world.winner !== -1) return;
-    storage.set(MATCH_KEY, saveMatch(session.world, session.vision)).catch(() => {
-      // The match goes on; the next save may work.
-    });
-  }, [live, session]);
+    onSave(saveMatch(session.world, session.vision));
+  }, [live, session, onSave]);
 
   // Wylnn pauses the game when the player opens its menu or leaves the app: a good moment to save.
   useEffect(() => onPause(save), [save]);
@@ -299,9 +333,33 @@ export function Game() {
   const [knowsHold, setKnowsHold] = usePersistentState('knowsHold', false);
   const [phase, setPhase] = useState<Phase>('title');
   /** `round` goes up with every new session, so that each one gets a fresh board. */
-  const [{ session, round }, setCurrent] = useState(() => ({ session: createDemo(), round: 0 }));
+  const [{ session, round, daily }, setCurrent] = useState<{ session: Session; round: number; daily: DailyMatch | null }>(() => ({
+    session: createDemo(),
+    round: 0,
+    daily: null,
+  }));
   /** A match from an earlier visit that can be continued. */
   const [resume, setResume] = useState<{ world: World; explored: Uint8Array } | null>(null);
+  const [savedDaily, setSavedDaily] = useState<ReturnType<typeof loadDaily>>(null);
+  const [sent, setSent] = useState<Sent>('none');
+  /** Goes up when a win reached the leaderboards. */
+  const [refresh, setRefresh] = useState(0);
+
+  /** Sends a daily win. It stays in the save data until it arrived; sent twice, it counts once. */
+  const send = useCallback(async (win: DailyWin) => {
+    setSent('sending');
+    try {
+      await storage.set(WIN_KEY, win);
+      const { run, ...result } = win;
+      const { boards } = await online.leaderboards.resume(run).submit(result);
+      setSent({ rank: boards.daily?.rank ?? null });
+      setRefresh((count) => count + 1);
+      await storage.remove(WIN_KEY);
+    } catch (error) {
+      console.warn(error);
+      setSent('failed');
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -314,10 +372,20 @@ export function Game() {
       .catch(() => {
         // Save data that cannot be read is treated as no save data.
       });
+    Promise.all([storage.get(DAILY_KEY), storage.get(WIN_KEY)])
+      .then(([match, win]) => {
+        if (cancelled) return;
+        setSavedDaily(loadDaily(match));
+        const unsent = loadWin(win);
+        if (unsent) void send(unsent);
+      })
+      .catch(() => {
+        // The same here.
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [send]);
 
   // The music goes on from the title into the match, and makes room for the fanfare at the end.
   // It waits for the saved choice, so that it never starts for a player who turned it off.
@@ -333,9 +401,9 @@ export function Game() {
   }, [sounds]);
 
   const begin = useCallback(
-    (next: Session, nextPhase: Phase) => {
+    (next: Session, nextPhase: Phase, nextDaily: DailyMatch | null = null) => {
       next.teachHold = !knowsHold;
-      setCurrent((current) => ({ session: next, round: current.round + 1 }));
+      setCurrent((current) => ({ session: next, round: current.round + 1, daily: nextDaily }));
       setPhase(nextPhase);
     },
     [knowsHold],
@@ -346,7 +414,7 @@ export function Game() {
     haptics.selection();
     setResume(null);
     const rivals = new Array<AiLevel>(opponents).fill(level);
-    begin(createSession(createWorld({ seed: randomSeed(), ai: [null, ...rivals] }, createAi), null, playCue), 'match');
+    begin(createSession(createWorld({ seed: randomSeed(), corner: Math.floor(Math.random() * 4), ai: [null, ...rivals] }, createAi), null, playCue), 'match');
   }, [begin, level, opponents]);
 
   const proceed = useCallback(() => {
@@ -356,12 +424,47 @@ export function Game() {
     begin(createSession(resume.world, resume.explored, playCue), 'match');
   }, [begin, resume]);
 
+  const startDaily = useCallback(
+    (next: DailyMatch) => {
+      haptics.selection();
+      setSavedDaily(null);
+      const { seed, corner, rivals } = dailyBattle(next.day);
+      begin(createSession(createWorld({ seed, corner, ai: [null, ...rivals] }, createAi), null, playCue), 'match', next);
+    },
+    [begin],
+  );
+
+  const proceedDaily = useCallback(() => {
+    if (!savedDaily) return;
+    haptics.selection();
+    setSavedDaily(null);
+    const { day, run, world, explored } = savedDaily;
+    begin(createSession(world, explored, playCue), 'match', { day, run });
+  }, [begin, savedDaily]);
+
+  const save = useCallback(
+    (match: SavedMatch) => {
+      const saving = daily ? storage.set(DAILY_KEY, { ...daily, match } satisfies SavedDaily) : storage.set(MATCH_KEY, match);
+      saving.catch(() => {
+        // The match goes on; the next save may work.
+      });
+    },
+    [daily],
+  );
+
+  const sendWin = useCallback(() => {
+    const win = daily && winOf(daily, session.world);
+    if (win) void send(win);
+    else setSent('none');
+  }, [daily, send, session]);
+
   const finish = useCallback(() => {
     setPhase('over');
-    storage.remove(MATCH_KEY).catch(() => {
+    storage.remove(daily ? DAILY_KEY : MATCH_KEY).catch(() => {
       // Nothing to do. At worst the player can continue from the last save of the match.
     });
-  }, []);
+    sendWin();
+  }, [daily, sendWin]);
 
   const again = useCallback(() => {
     haptics.selection();
@@ -379,6 +482,7 @@ export function Game() {
         width={width}
         height={height}
         insets={insets}
+        onSave={save}
         onOver={finish}
         onHeld={held}
       />
@@ -395,10 +499,18 @@ export function Game() {
           onSounds={setSounds}
           onStart={start}
           onContinue={resume ? proceed : null}
+          daily={{ refresh, onStart: startDaily, savedDay: savedDaily?.day ?? null, onContinue: proceedDaily }}
         />
       ) : null}
       {phase === 'over' ? (
-        <Result insets={insets} won={session.world.winner === session.viewer} ticks={session.world.tick} stats={session.world.players[session.viewer].stats} onAgain={again} />
+        <Result
+          insets={insets}
+          won={session.world.winner === session.viewer}
+          ticks={session.world.tick}
+          stats={session.world.players[session.viewer].stats}
+          onAgain={again}
+          daily={daily && { day: daily.day, sent, refresh, onSend: sendWin }}
+        />
       ) : null}
     </View>
   );

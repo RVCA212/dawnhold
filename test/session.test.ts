@@ -146,8 +146,8 @@ describe('selecting', () => {
     const hold = holdOf(world, 0);
     tapAt(session, hold.tx + 1.5, hold.ty + 1.5);
     expect(session.selectedBuilding).toBe(hold.id);
-    expect(buildHud(session).title).toBe('Hold');
-    expect(labels(session)).toEqual(['Settler', 'Hearth Era', 'Rally']);
+    expect(buildHud(session).title).toBe('Hold, level 1');
+    expect(labels(session)).toEqual(['Settler', 'Upgrade', 'Hearth Era', 'Hide settlers', 'Rally']);
   });
 
   it('takes every unit of a kind on screen with a second tap', () => {
@@ -437,8 +437,17 @@ describe('orders', () => {
     act(session, { type: 'arm', mode: 'attackMove' });
     expect(buttonOf(session, 'attackMove')?.lit).toBe(true);
     tapAt(session, 12.5, 20.5);
-    expect(warden.order).toMatchObject({ kind: 'move', attack: true });
+    expect(warden.order).toMatchObject({ kind: 'move', attack: true, hunt: true });
     expect(session.armed).toBe('none');
+
+    // When it is there it searches the land around the flag, which stays up until that is done.
+    seconds(session, 6);
+    expect(warden.order.kind).toBe('hunt');
+    expect(buildHud(session).detail).toBe('Searching for enemies');
+    expect(destinations(session)).toHaveLength(1);
+    seconds(session, 90);
+    expect(warden.order.kind).toBe('idle');
+    expect(destinations(session)).toEqual([]);
   });
 
   it('does not show what stands on land the player has never seen', () => {
@@ -731,7 +740,7 @@ describe('placing a building', () => {
   it('says what each building is for, also when it needs a later era', () => {
     const { session } = withSettler();
     expect(buttonOf(session, 'musterYard')).toMatchObject({ purpose: 'trains fighters', note: '' });
-    expect(buttonOf(session, 'siegeWorks')).toMatchObject({ purpose: 'builds rams', note: 'Beacon Era' });
+    expect(buttonOf(session, 'siegeWorks')).toMatchObject({ purpose: 'builds cannons', note: 'Beacon Era' });
     const silent = buildHud(session).buttons.filter((button) => button.purpose === '');
     expect(silent.map((button) => button.key)).toEqual(['back']);
   });

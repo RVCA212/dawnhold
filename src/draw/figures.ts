@@ -76,7 +76,7 @@ export function pathOf(outlines: number[][]) {
   return builder.detach();
 }
 
-function record(figures: Figures, clan: PlayerId, look: Look, turn: number, motion: Motion, step: number): SkPicture {
+function record(figures: Figures, clan: PlayerId, look: Look, turn: number, motion: Motion, step: number, shadow: boolean): SkPicture {
   const flat = flatten(modelOf(look, motion, step / STEPS[motion]), (turn / TURNS) * 2 * Math.PI, figures.colors[clan]!);
   const positions = [];
   const colors = [];
@@ -84,8 +84,7 @@ function record(figures: Figures, clan: PlayerId, look: Look, turn: number, moti
   for (let i = 0; i < flat.colors.length; i += 3) colors.push(Float32Array.of(flat.colors[i]!, flat.colors[i + 1]!, flat.colors[i + 2]!, 1));
   const mesh = Skia.MakeVertices(VertexMode.Triangles, positions, null, colors, flat.indices);
   return createPicture((canvas) => {
-    // A load is drawn together with the settler that carries it, whose shadow is enough.
-    if (look !== 'wood' && look !== 'ore' && look !== 'food') canvas.drawPath(pathOf(flat.shadow), figures.shadow);
+    if (shadow) canvas.drawPath(pathOf(flat.shadow), figures.shadow);
     // Skia does not smooth the rim of triangles, but it does smooth this shape, which is a little larger.
     canvas.drawPath(pathOf(flat.outline), figures.edges[clan]!);
     // `Dst` keeps the colors of the mesh and leaves out the color of the paint.
@@ -110,7 +109,8 @@ function pictureOf(figures: Figures, clan: PlayerId, look: Look, turn: number, m
       }
     }
   }
-  const picture = record(figures, clan, look, turn, motion, step);
+  // A load is drawn together with the settler that carries it, whose shadow is enough.
+  const picture = record(figures, clan, look, turn, motion, step, look !== 'wood' && look !== 'ore' && look !== 'food');
   figures.pictures.set(at, picture);
   if (figures.pictures.size > KEEP) {
     const [oldest] = figures.pictures.keys();
@@ -151,4 +151,18 @@ export function drawFigure(canvas: SkCanvas, figures: Figures, unit: Unit, x: nu
   canvas.drawPicture(figure);
   if (load && !behind) canvas.drawPicture(load);
   canvas.restore();
+}
+
+/**
+ * A settler of the person's clan on its way to the right, as on the map, for a
+ * button, without a shadow: `height` is that of the picture, in points, and it is
+ * as wide as it is high.
+ */
+export function settlerPicture(height: number): SkPicture {
+  const figure = record(createFigures(), 0, 'mason', 0, 'walk', 1, false);
+  return createPicture((canvas) => {
+    canvas.translate(height * 0.5, height * 0.88);
+    canvas.scale(height * 0.8, height * 0.8);
+    canvas.drawPicture(figure);
+  }, { width: height, height });
 }

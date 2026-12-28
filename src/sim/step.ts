@@ -5,6 +5,7 @@
 import { think } from './ai';
 import { issue, orderForTap, setOrder } from './commands';
 import {
+  BLAST,
   BUILDINGS,
   ERA_ADVANCE,
   RESOURCES,
@@ -19,24 +20,31 @@ import {
   nextLevel,
   towerDamage,
   towerRange,
+  trainSeconds,
+  trainedHp,
   unitArmor,
   unitDamage,
   unitRange,
   type Resource,
 } from './defs';
-import { GRASS } from './map';
-import { corridorClear, findPath, type Goal } from './path';
+import { GRASS, type Point } from './map';
+import { corridorClear, findPath, lineClear, type Goal } from './path';
 import {
   addUnit,
+  arrowsOf,
   buildingCenter,
   countPopulation,
+  distanceToBuilding,
   fieldRoom,
   fieldWorkers,
   isComplete,
   isExposed,
+  inMap,
   maxHp,
+  nearestOpenTile,
   nearestResourceTile,
   removeBuilding,
+  removeUnit,
   resourceOfTerrain,
   standing,
   tileAt,
@@ -55,6 +63,19 @@ const PATH_BUDGET = 1500;
 const SCAN_TICKS = 5;
 /** A fighter on guard does not follow an enemy further than this from its post. */
 const LEASH = 10;
+/** A group that searches for enemies does so up to this far from where it was sent, in tiles. */
+const HUNT_REACH = 12;
+/** It follows what it has found this much further. */
+const HUNT_SLACK = 4;
+/** It looks around from this many places, in a circle this far from the middle: together they show the whole area. */
+const LOOKOUTS = 8;
+const LOOKOUT_RING = 7;
+/** A lookout that is more than this many tiles of walking away is on the other side of something: leave it out. */
+const HUNT_DETOUR = 30;
+/** For this long a fighter leaves an enemy alone that it found no way to. */
+const AVOID_TICKS = 15 * TICK_RATE;
+/** What sets one kind of target apart from the next, see `reluctance`. More than any distance that matters. */
+const RANK = 100;
 /** No new "you are under attack" event while the last hit is younger than this. */
 const ALERT_TICKS = 10 * TICK_RATE;
 /** Health a settler gives back to a damaged building per tick. */
@@ -70,6 +91,12 @@ const SPOT_Y = [0, 0.24, 0.24, -0.24, -0.24, 0.24, -0.24, 0, 0];
 
 type GatherOrder = Extract<Order, { kind: 'gather' }>;
 type BuildOrder = Extract<Order, { kind: 'build' }>;
+type ShelterOrder = Extract<Order, { kind: 'shelter' }>;
+type HuntOrder = Extract<Order, { kind: 'hunt' }>;
+
+interface Leash extends Point {
+  length: number;
+}
 
 /** Advances the world by one tick and returns what happened since the last one. */
 export function step(world: World): GameEvent[] {
@@ -87,10 +114,12 @@ export function step(world: World): GameEvent[] {
 
     // Start with another unit each tick, so that the same units are not always
     // the ones that find the path budget used up.
-    const count = world.units.length;
+    // A copy, because settlers that reach the hold to hide leave the list.
+    const units = [...world.units];
+    const count = units.length;
     const first = count > 0 ? world.tick % count : 0;
     for (let i = 0; i < count; i += 1) {
-      const unit = world.units[(first + i) % count]!;
+      const unit = units[(first + i) % count]!;
       unit.px = unit.x;
       unit.py = unit.y;
       if (unit.hp > 0) updateUnit(world, unit);
@@ -112,7 +141,7 @@ function driftPrices(world: World): void {
 // Buildings
 
 function secondsFor(building: Building, item: QueueItem, era: number): number {
-  if (item.kind === 'unit') return UNITS[item.unit].trainSeconds;
+  if (item.kind === 'unit') return trainSeconds(item.unit, building.level);
   if (item.kind === 'tech') return TECHS[item.tech].seconds;
   if (item.kind === 'level') return nextLevel(building.type, building.level)?.seconds ?? 0;
   return ERA_ADVANCE[era]?.seconds ?? 0;
@@ -126,7 +155,8 @@ export function queueTicksNeeded(world: World, building: Building): number {
 
 function updateBuilding(world: World, building: Building): void {
   if (building.hp <= 0 || !isComplete(building)) return;
-  if (building.type === 'watchtower') shoot(world, building);
+  const arrows = arrowsOf(building);
+  if (arrows > 0) shoot(world, building, arrows);
 
   const item = building.queue[0];
   if (!item) return;
@@ -149,6 +179,7 @@ function updateBuilding(world: World, building: Building): void {
       return;
     }
     const unit = addUnit(world, building.owner, item.unit, spot.x, spot.y);
+    unit.hp = unit.maxHp = trainedHp(item.unit, building.level);
     player.pop += def.pop;
     player.stats.trained += 1;
     world.events.push({ type: 'trained', owner: building.owner, unit: item.unit, id: unit.id });
@@ -196,59 +227,80 @@ function doorOf(world: World, building: Building): { x: number; y: number } | nu
   return best;
 }
 
-function shoot(world: World, tower: Building): void {
+/** A watchtower, or a hold with settlers inside, shoots at the nearest enemies: one arrow at each, and more when there are fewer enemies than arrows. */
+function shoot(world: World, tower: Building, arrows: number): void {
   if (tower.cooldown > 0) {
     tower.cooldown -= 1;
     return;
   }
   const player = world.players[tower.owner];
   const center = buildingCenter(tower);
-  let target: Unit | null = null;
-  let nearest = towerRange(player, tower.level);
+  const reach = towerRange(player, tower.level);
+  const targets: Array<{ unit: Unit; distance: number }> = [];
   for (const unit of world.units) {
     if (unit.owner === tower.owner || unit.hp <= 0) continue;
     const distance = Math.hypot(unit.x - center.x, unit.y - center.y) - UNITS[unit.type].radius;
-    if (distance < nearest) {
-      target = unit;
-      nearest = distance;
-    }
+    if (distance < reach) targets.push({ unit, distance });
   }
-  if (!target) return;
+  if (targets.length === 0) return;
+  targets.sort((a, b) => a.distance - b.distance);
   tower.cooldown = Math.round(TOWER.cooldown * TICK_RATE);
-  hurtUnit(world, target, towerDamage(player, tower.level), tower.owner, null);
-  world.events.push({ type: 'strike', owner: tower.owner, ranged: true, x0: center.x, y0: center.y, x1: target.x, y1: target.y });
+  for (let arrow = 0; arrow < arrows; arrow += 1) {
+    const target = targets[arrow % targets.length]!.unit;
+    if (target.hp <= 0) continue;
+    hurtUnit(world, target, towerDamage(player, tower.level), tower.owner, tower);
+    world.events.push({ type: 'strike', owner: tower.owner, weapon: 'arrow', x0: center.x, y0: center.y, x1: target.x, y1: target.y });
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Damage
 
-function noteAttack(world: World, owner: PlayerId, x: number, y: number): void {
+/** Something of `owner` at (x, y) was hit. */
+function noteAttack(world: World, owner: PlayerId, x: number, y: number, attacker: Unit | Building): void {
   const player = world.players[owner];
   if (world.tick - player.lastAttackedTick > ALERT_TICKS) world.events.push({ type: 'attacked', owner, x, y });
   player.lastAttackedTick = world.tick;
-  player.lastAttackedX = x;
-  player.lastAttackedY = y;
+  // A cannon can be out of sight of what it hits: help has to go to the attacker.
+  const from = 'tx' in attacker ? buildingCenter(attacker) : attacker;
+  player.lastAttackedX = from.x;
+  player.lastAttackedY = from.y;
 }
 
-function hurtUnit(world: World, target: Unit, damage: number, by: PlayerId, attacker: Unit | null): void {
+function hurtUnit(world: World, target: Unit, damage: number, by: PlayerId, attacker: Unit | Building): void {
   target.hp -= Math.max(1, damage - unitArmor(world.players[target.owner], target.type));
-  noteAttack(world, target.owner, target.x, target.y);
+  noteAttack(world, target.owner, target.x, target.y, attacker);
   if (target.hp <= 0) {
     world.players[by].stats.kills += 1;
     world.players[target.owner].stats.lost += 1;
     return;
   }
   // A fighter that is hit while it has nothing better to do hits back.
-  const order = target.order;
-  const free = order.kind === 'idle' || (order.kind === 'move' && order.attack);
-  if (attacker && free && target.targetId === 0 && UNITS[target.type].cls !== 'worker') target.targetId = attacker.id;
+  if (!picksFights(target)) return;
+  if (!isHunting(target)) {
+    if (target.targetId === 0 && !('tx' in attacker)) target.targetId = attacker.id;
+    return;
+  }
+  // On a hunt it also leaves a building for that, and goes for a tower that shoots at it from out of sight.
+  if (attacker.id === target.avoidId && world.tick < target.avoidUntil) return;
+  if (target.targetId !== 0 && !isWorse(world, target, attacker.id)) return;
+  target.targetId = attacker.id;
+  target.path = null;
 }
 
-function hurtBuilding(world: World, target: Building, damage: number, by: PlayerId): void {
+function hurtBuilding(world: World, target: Building, damage: number, attacker: Unit): void {
   target.hp -= Math.max(1, damage);
   const center = buildingCenter(target);
-  noteAttack(world, target.owner, center.x, center.y);
-  if (target.hp <= 0) world.players[by].stats.kills += 1;
+  noteAttack(world, target.owner, center.x, center.y, attacker);
+  if (target.hp <= 0) world.players[attacker.owner].stats.kills += 1;
+}
+
+/** Hurts the enemies around (x, y), where a cannonball has just hit `target`. */
+function blast(world: World, x: number, y: number, damage: number, target: Unit | Building, cannon: Unit): void {
+  for (const other of world.units) {
+    if (other.owner === cannon.owner || other === target || other.hp <= 0) continue;
+    if (Math.hypot(other.x - x, other.y - y) <= BLAST.radius) hurtUnit(world, other, damage * BLAST.share, cannon.owner, cannon);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -391,22 +443,37 @@ function travelToBuilding(world: World, unit: Unit, building: Building): number 
 // ---------------------------------------------------------------------------
 // Units
 
+/** True for a fighter whose order lets it choose its own enemies. */
+function picksFights(unit: Unit): boolean {
+  const { order } = unit;
+  return UNITS[unit.type].cls !== 'worker' && (order.kind === 'idle' || order.kind === 'hunt' || (order.kind === 'move' && order.attack));
+}
+
+/**
+ * True for a fighter on an attack move of the player, on the way as well as in
+ * the search after it. The computer opponent does not hunt: how hard it is to
+ * beat depends on that.
+ */
+function isHunting(unit: Unit): boolean {
+  const { order } = unit;
+  return order.kind === 'hunt' || (order.kind === 'move' && order.hunt === true);
+}
+
 function updateUnit(world: World, unit: Unit): void {
   if (unit.cooldown > 0) unit.cooldown -= 1;
   const def = UNITS[unit.type];
   const order = unit.order;
 
   if (order.kind === 'attack') {
-    if (!fight(world, unit, order.targetId, Infinity)) setOrder(unit, { kind: 'idle' });
+    if (!fight(world, unit, order.targetId, null)) setOrder(unit, order.then ?? { kind: 'idle' });
     return;
   }
 
   // Fighters without a pressing order deal with enemies they can see.
-  const onGuard = order.kind === 'idle';
-  if (def.cls !== 'worker' && (onGuard || (order.kind === 'move' && order.attack))) {
-    if (unit.targetId === 0 && (world.tick + unit.id) % SCAN_TICKS === 0) unit.targetId = findTarget(world, unit);
+  if (picksFights(unit)) {
+    if ((world.tick + unit.id) % SCAN_TICKS === 0) lookAround(world, unit);
     if (unit.targetId !== 0) {
-      if (fight(world, unit, unit.targetId, onGuard ? LEASH : Infinity)) return;
+      if (fight(world, unit, unit.targetId, leashOf(unit))) return;
       unit.targetId = 0;
       unit.path = null;
     }
@@ -425,7 +492,12 @@ function updateUnit(world: World, unit: Unit): void {
       }
       break;
     case 'move':
-      if (travelToPoint(world, unit, order.x, order.y) !== MOVING) setOrder(unit, order.attack ? { kind: 'idle' } : { kind: 'idle', sparesBuildings: true });
+      if (travelToPoint(world, unit, order.x, order.y) === MOVING) break;
+      if (order.hunt && order.flag) setOrder(unit, { kind: 'hunt', ...order.flag, spot: { x: order.x, y: order.y }, leg: 0 });
+      else setOrder(unit, order.attack ? { kind: 'idle' } : { kind: 'idle', sparesBuildings: true });
+      break;
+    case 'hunt':
+      hunt(world, unit, order);
       break;
     case 'gather':
       gather(world, unit, order);
@@ -433,56 +505,156 @@ function updateUnit(world: World, unit: Unit): void {
     case 'build':
       build(world, unit, order);
       break;
+    case 'shelter':
+      shelter(world, unit, order);
+      break;
   }
 }
 
-/** The id of the enemy a fighter should take on: the nearest unit it sees, else the nearest building unless it spares those. */
-function findTarget(world: World, unit: Unit): number {
+/** Where a fighter has to stay near while it fights: its post, or the middle of the land it searches. Null for anywhere. */
+function leashOf(unit: Unit): Leash | null {
+  const { order } = unit;
+  if (order.kind === 'idle') return { x: unit.homeX, y: unit.homeY, length: LEASH };
+  if (order.kind === 'hunt') return { x: order.x, y: order.y, length: HUNT_REACH + HUNT_SLACK };
+  return null;
+}
+
+/** The point of a building that is nearest to (x, y). */
+function nearestEdge(building: Building, x: number, y: number): Point {
+  const size = BUILDINGS[building.type].size;
+  return { x: Math.min(building.tx + size, Math.max(building.tx, x)), y: Math.min(building.ty + size, Math.max(building.ty, y)) };
+}
+
+/**
+ * How little a fighter wants to take on an enemy that is `distance` away: it
+ * picks the lowest. All fighters take units before buildings, the near ones
+ * first. Those on a hunt look closer: what fights back comes first, then
+ * settlers, then towers, then other buildings, and an enemy counts as a little
+ * nearer when it is hurt already or when the fighter is strong against it.
+ *
+ * A cannon is too slow to chase anyone. It takes what fights back and is in its
+ * reach, then what is nearest, buildings too, and settlers last.
+ */
+function reluctance(unit: Unit, enemy: Unit | Building, distance: number): number {
   const def = UNITS[unit.type];
+  const tower = 'tx' in enemy && arrowsOf(enemy) > 0;
+  if (def.cls === 'siege') {
+    if (!('tx' in enemy) && UNITS[enemy.type].cls === 'worker') return 2 * RANK + distance;
+    return ((tower || !('tx' in enemy)) && distance <= def.range ? 0 : RANK) + distance;
+  }
+  if (!isHunting(unit)) return ('tx' in enemy ? RANK : 0) + distance;
+  if ('tx' in enemy) return (tower ? 2 : 3) * RANK + distance + (2 * enemy.hp) / maxHp(enemy);
+  const other = UNITS[enemy.type];
+  const rank = other.cls === 'worker' ? 1 : 0;
+  return rank * RANK + distance + (2 * enemy.hp) / enemy.maxHp - ((def.bonus[other.cls] ?? 1) > 1 ? 2 : 0);
+}
+
+/** `reluctance` for the enemy with this id; Infinity when it is gone. */
+function reluctanceById(world: World, unit: Unit, id: number): number {
+  const enemy = world.unitsById.get(id);
+  if (enemy) return enemy.hp > 0 ? reluctance(unit, enemy, Math.hypot(enemy.x - unit.x, enemy.y - unit.y)) : Infinity;
+  const building = world.buildingsById.get(id);
+  return building && building.hp > 0 ? reluctance(unit, building, distanceToBuilding(building, unit.x, unit.y)) : Infinity;
+}
+
+/** True when a unit or a building of `owner` is near enough to (x, y) to see it. */
+function clanSees(world: World, owner: PlayerId, x: number, y: number): boolean {
+  return (
+    world.units.some((unit) => unit.owner === owner && unit.hp > 0 && Math.hypot(unit.x - x, unit.y - y) < UNITS[unit.type].sight) ||
+    world.buildings.some((building) => building.owner === owner && distanceToBuilding(building, x, y) < BUILDINGS[building.type].sight)
+  );
+}
+
+/**
+ * The id of the enemy a fighter would best take on of those it sees, or 0. One
+ * that searches an area also knows of the enemies there that others of its clan see.
+ */
+function findTarget(world: World, unit: Unit): number {
+  const { order } = unit;
+  const { sight } = UNITS[unit.type];
+  const area = order.kind === 'hunt' ? order : null;
   let best = 0;
-  let nearest = def.sight;
-  // Breakers are made for buildings and only fight units when there is nothing to break.
-  if (def.cls !== 'siege') {
-    for (const other of world.units) {
-      if (other.owner === unit.owner || other.hp <= 0) continue;
-      const distance = Math.hypot(other.x - unit.x, other.y - unit.y);
-      if (distance < nearest) {
-        best = other.id;
-        nearest = distance;
-      }
-    }
-    if (best !== 0) return best;
-  }
-  const spares = unit.order.kind === 'idle' && unit.order.sparesBuildings;
+  let lowest = Infinity;
+  const consider = (enemy: Unit | Building, x: number, y: number) => {
+    if (enemy.owner === unit.owner || enemy.hp <= 0) return;
+    if (enemy.id === unit.avoidId && world.tick < unit.avoidUntil) return;
+    const distance = Math.hypot(x - unit.x, y - unit.y);
+    const fromMiddle = area ? Math.hypot(x - area.x, y - area.y) : 0;
+    const near = distance < sight && fromMiddle <= HUNT_REACH + HUNT_SLACK;
+    if (!near && (!area || fromMiddle > HUNT_REACH)) return;
+    const cost = reluctance(unit, enemy, distance);
+    if (cost >= lowest || (!near && !clanSees(world, unit.owner, x, y))) return;
+    best = enemy.id;
+    lowest = cost;
+  };
+  for (const other of world.units) consider(other, other.x, other.y);
+  if (order.kind === 'idle' && order.sparesBuildings) return best;
   for (const building of world.buildings) {
-    if (spares || building.owner === unit.owner || building.hp <= 0) continue;
-    const size = BUILDINGS[building.type].size;
-    const dx = Math.max(building.tx - unit.x, 0, unit.x - (building.tx + size));
-    const dy = Math.max(building.ty - unit.y, 0, unit.y - (building.ty + size));
-    const distance = Math.hypot(dx, dy);
-    if (distance < nearest) {
-      best = building.id;
-      nearest = distance;
-    }
-  }
-  if (best !== 0 || def.cls !== 'siege') return best;
-  for (const other of world.units) {
-    if (other.owner === unit.owner || other.hp <= 0) continue;
-    const distance = Math.hypot(other.x - unit.x, other.y - unit.y);
-    if (distance < nearest) {
-      best = other.id;
-      nearest = distance;
-    }
+    const edge = nearestEdge(building, unit.x, unit.y);
+    consider(building, edge.x, edge.y);
   }
   return best;
+}
+
+/** Gives a fighter a target. One on a hunt also changes to a better one than it has. */
+function lookAround(world: World, unit: Unit): void {
+  if (!isHunting(unit)) {
+    if (unit.targetId === 0) unit.targetId = findTarget(world, unit);
+    return;
+  }
+  const found = findTarget(world, unit);
+  if (found === 0 || found === unit.targetId) return;
+  if (unit.targetId !== 0 && !isWorse(world, unit, found)) {
+    // On its way to an enemy, it does not walk past another one that it can hit from here.
+    if (unit.action === 'fight' || gapTo(world, unit, found) > reachOf(world, unit, found)) return;
+  }
+  unit.targetId = found;
+  unit.path = null;
+}
+
+/** True when the target a fighter has is of a kind that can wait while it deals with enemy `id`. */
+function isWorse(world: World, unit: Unit, id: number): boolean {
+  return reluctanceById(world, unit, unit.targetId) - reluctanceById(world, unit, id) > RANK / 2;
+}
+
+/** The open space between a fighter and an enemy, in tiles; Infinity when that is gone. */
+function gapTo(world: World, unit: Unit, id: number): number {
+  const { radius } = UNITS[unit.type];
+  const enemy = world.unitsById.get(id);
+  if (enemy) return Math.hypot(enemy.x - unit.x, enemy.y - unit.y) - UNITS[enemy.type].radius - radius;
+  const building = world.buildingsById.get(id);
+  return building ? distanceToBuilding(building, unit.x, unit.y) - radius : Infinity;
+}
+
+/** How wide that space may be for a strike. */
+function reachOf(world: World, unit: Unit, id: number): number {
+  const range = unitRange(world.players[unit.owner], unit.type);
+  // From any tile next to a building, its wall is in reach.
+  return world.buildingsById.has(id) ? Math.max(range, 0.8) : range;
+}
+
+/**
+ * There is no way to the enemy a fighter goes after. On a hunt, or when it was
+ * told to attack this one, it remembers that and turns to something else:
+ * false. Otherwise it waits where it is, for the enemy to come.
+ */
+function waitsFor(world: World, unit: Unit, id: number): boolean {
+  if (unit.order.kind !== 'attack' && !isHunting(unit)) {
+    unit.path = null;
+    unit.action = 'stand';
+    return true;
+  }
+  unit.avoidId = id;
+  unit.avoidUntil = world.tick + AVOID_TICKS;
+  return false;
 }
 
 /**
  * One tick of fighting the enemy with id `targetId`: strike when it is in
  * reach, otherwise go after it. False when there is nothing (left) to fight,
- * or the enemy is more than `leash` tiles from the unit's post.
+ * the enemy is off the leash, or the fighter gives up on it.
  */
-function fight(world: World, unit: Unit, targetId: number, leash: number): boolean {
+function fight(world: World, unit: Unit, targetId: number, leash: Leash | null): boolean {
   const def = UNITS[unit.type];
   const player = world.players[unit.owner];
   const enemy = world.unitsById.get(targetId);
@@ -490,27 +662,19 @@ function fight(world: World, unit: Unit, targetId: number, leash: number): boole
 
   let aimX: number;
   let aimY: number;
-  let gap: number;
-  let reach = unitRange(player, unit.type);
   if (enemy) {
     if (enemy.hp <= 0 || enemy.owner === unit.owner) return false;
     aimX = enemy.x;
     aimY = enemy.y;
-    gap = Math.hypot(aimX - unit.x, aimY - unit.y) - UNITS[enemy.type].radius - def.radius;
   } else if (building) {
     if (building.hp <= 0 || building.owner === unit.owner) return false;
-    const size = BUILDINGS[building.type].size;
-    aimX = Math.min(building.tx + size, Math.max(building.tx, unit.x));
-    aimY = Math.min(building.ty + size, Math.max(building.ty, unit.y));
-    gap = Math.hypot(aimX - unit.x, aimY - unit.y) - def.radius;
-    // From any tile next to a building, its wall is in reach.
-    reach = Math.max(reach, 0.8);
+    ({ x: aimX, y: aimY } = nearestEdge(building, unit.x, unit.y));
   } else {
     return false;
   }
-  if (Math.hypot(aimX - unit.homeX, aimY - unit.homeY) > leash) return false;
+  if (leash && Math.hypot(aimX - leash.x, aimY - leash.y) > leash.length) return false;
 
-  if (gap <= reach) {
+  if (gapTo(world, unit, targetId) <= reachOf(world, unit, targetId)) {
     unit.path = null;
     unit.action = 'fight';
     unit.facing = Math.atan2(aimY - unit.y, aimX - unit.x);
@@ -518,14 +682,18 @@ function fight(world: World, unit: Unit, targetId: number, leash: number): boole
       unit.cooldown = Math.round(def.cooldown * TICK_RATE);
       const damage = unitDamage(player, unit.type);
       if (enemy) hurtUnit(world, enemy, damage * (def.bonus[UNITS[enemy.type].cls] ?? 1), unit.owner, unit);
-      else if (building) hurtBuilding(world, building, damage * def.vsBuildings, unit.owner);
-      world.events.push({ type: 'strike', owner: unit.owner, ranged: def.cls === 'ranged', x0: unit.x, y0: unit.y, x1: aimX, y1: aimY });
+      else if (building) hurtBuilding(world, building, damage * def.vsBuildings, unit);
+      if (def.cls === 'siege') blast(world, aimX, aimY, damage, (enemy ?? building)!, unit);
+      const weapon = def.cls === 'siege' ? 'cannon' : def.cls === 'ranged' ? 'arrow' : 'blade';
+      world.events.push({ type: 'strike', owner: unit.owner, weapon, x0: unit.x, y0: unit.y, x1: aimX, y1: aimY });
     }
     return true;
   }
 
   if (building) {
-    if (travelToBuilding(world, unit, building) !== MOVING) unit.action = 'stand';
+    const result = travelToBuilding(world, unit, building);
+    if (result === UNREACHABLE) return waitsFor(world, unit, targetId);
+    if (result === ARRIVED) unit.action = 'stand';
     return true;
   }
   if (enemy) {
@@ -541,9 +709,62 @@ function fight(world: World, unit: Unit, targetId: number, leash: number): boole
       tile = tileAt(world, enemy.x, enemy.y);
       unit.chaseTick = world.tick;
     }
-    if (travelToPoint(world, unit, (tile % world.size) + 0.5, Math.floor(tile / world.size) + 0.5) !== MOVING) unit.path = null;
+    const result = travelToPoint(world, unit, (tile % world.size) + 0.5, Math.floor(tile / world.size) + 0.5);
+    if (result === UNREACHABLE) return waitsFor(world, unit, targetId);
+    if (result === ARRIVED) unit.path = null;
   }
   return true;
+}
+
+/**
+ * Where a group looks around on leg `leg` of its search, or null when nobody
+ * can stand there. The first place is on the far side, seen from the clan's own
+ * hold, because that is where the enemies are; the others follow in a circle.
+ */
+function lookout(world: World, owner: PlayerId, area: Point, leg: number): Point | null {
+  const base = world.bases[owner];
+  const angle = Math.atan2(area.y - base.y, area.x - base.x) + (leg * 2 * Math.PI) / LOOKOUTS;
+  const x = area.x + Math.cos(angle) * LOOKOUT_RING;
+  const y = area.y + Math.sin(angle) * LOOKOUT_RING;
+  if (!inMap(world, Math.floor(x), Math.floor(y))) return null;
+  if (!world.blocked[tileAt(world, x, y)]) return { x, y };
+  const tile = nearestOpenTile(world, x, y, 3);
+  return tile === -1 ? null : { x: (tile % world.size) + 0.5, y: Math.floor(tile / world.size) + 0.5 };
+}
+
+/** True while others of the group still have to come to where this unit is in the search. Those who fight are not waited for. */
+function isAhead(world: World, unit: Unit, order: HuntOrder): boolean {
+  return world.units.some((other) => {
+    if (other.owner !== unit.owner || other.hp <= 0 || other.targetId !== 0) return false;
+    const theirs = other.order;
+    if (theirs.kind === 'hunt') return theirs.leg < order.leg && theirs.x === order.x && theirs.y === order.y;
+    return theirs.kind === 'move' && theirs.hunt === true && theirs.flag?.x === order.x && theirs.flag.y === order.y;
+  });
+}
+
+/** One tick of searching while there is no enemy in view: the group walks from lookout to lookout, and stays together. */
+function hunt(world: World, unit: Unit, order: HuntOrder): void {
+  if (order.leg >= LOOKOUTS) {
+    setOrder(unit, { kind: 'move', ...order.spot, attack: true });
+    return;
+  }
+  if (isAhead(world, unit, order)) {
+    unit.action = 'stand';
+    return;
+  }
+  const place = lookout(world, unit.owner, order, order.leg);
+  if (place) {
+    // Everybody keeps the place in the group that they have at the flag, where the land allows it.
+    let x = place.x + order.spot.x - order.x;
+    let y = place.y + order.spot.y - order.y;
+    if (!lineClear(world.size, world.blocked, place.x, place.y, x, y)) ({ x, y } = place);
+    const moving = travelToPoint(world, unit, x, y) === MOVING;
+    const detour = unit.path !== null && unit.path.length - unit.pathIndex > HUNT_DETOUR;
+    // Close by is close enough to look around.
+    if (moving && !detour && Math.hypot(x - unit.x, y - unit.y) > 2) return;
+  }
+  order.leg += 1;
+  unit.path = null;
 }
 
 function nearestDropoff(world: World, unit: Unit): Building | null {
@@ -589,6 +810,16 @@ function freeField(world: World, unit: Unit, resource: Resource): Building | nul
   return best;
 }
 
+/** Adds what a settler carries to the stock of its clan. */
+function unload(world: World, unit: Unit): void {
+  const player = world.players[unit.owner];
+  if (unit.carrying) {
+    player.resources[unit.carrying] += unit.carried;
+    player.stats.gathered += unit.carried;
+  }
+  unit.carried = 0;
+}
+
 function gather(world: World, unit: Unit, order: GatherOrder): void {
   const player = world.players[unit.owner];
   const capacity = carryCapacity(player);
@@ -616,11 +847,7 @@ function gather(world: World, unit: Unit, order: GatherOrder): void {
       unit.action = 'stand';
       return;
     }
-    if (unit.carrying) {
-      player.resources[unit.carrying] += unit.carried;
-      player.stats.gathered += unit.carried;
-    }
-    unit.carried = 0;
+    unload(world, unit);
     order.phase = 'go';
     if (order.tile === -1 && order.fieldId === 0) setOrder(unit, { kind: 'idle' });
     return;
@@ -735,6 +962,26 @@ function build(world: World, unit: Unit, order: BuildOrder): void {
     world.players[unit.owner].stats.built += 1;
     world.events.push({ type: 'built', owner: unit.owner, building: building.type, id: building.id });
   }
+}
+
+/** Walks to the hold and goes in. Inside, a settler is off the map: nobody can see or hit it. */
+function shelter(world: World, unit: Unit, order: ShelterOrder): void {
+  const hold = world.buildingsById.get(order.buildingId);
+  if (!hold || hold.hp <= 0) {
+    setOrder(unit, { kind: 'idle' });
+    return;
+  }
+  const result = travelToBuilding(world, unit, hold);
+  if (result === MOVING) return;
+  if (result === UNREACHABLE) {
+    setOrder(unit, order.resume);
+    return;
+  }
+  unload(world, unit);
+  unit.path = null;
+  unit.action = 'stand';
+  removeUnit(world, unit);
+  hold.sheltered.push(unit);
 }
 
 /** What a settler does when the building it worked on is finished. */

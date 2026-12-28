@@ -3,10 +3,12 @@
  * level and how many opponents to have, and the result screen at the end.
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { Insets } from '@wylnn/sdk';
+import { usePersistentState, type Insets } from '@wylnn/sdk';
+import { dayName } from '../daily';
 import type { AiLevel } from '../sim/ai';
 import { TICK_RATE } from '../sim/defs';
 import type { PlayerStats } from '../sim/world';
+import { DailyLists, DailyPanel, Small, Tab, type DailyPanelProps } from './Daily';
 import { AMBER, AMBER_INK, EDGE, INK, MUTED, PANEL } from './Hud';
 
 const LEVELS: ReadonlyArray<{ level: AiLevel; label: string; blurb: string }> = [
@@ -47,6 +49,7 @@ export interface TitleProps {
   onStart: () => void;
   /** Null when there is no match to continue. */
   onContinue: (() => void) | null;
+  daily: DailyPanelProps;
 }
 
 /** A setting as a line of small text, so that it stays in the background. */
@@ -68,7 +71,8 @@ function Switch({ label, on, onChange, testID }: { label: string; on: boolean; o
   );
 }
 
-export function Title({ insets, level, onLevel, opponents, onOpponents, music, onMusic, sounds, onSounds, onStart, onContinue }: TitleProps) {
+export function Title({ insets, level, onLevel, opponents, onOpponents, music, onMusic, sounds, onSounds, onStart, onContinue, daily }: TitleProps) {
+  const [side, setSide] = usePersistentState<'help' | 'daily'>('side', 'help');
   const chosen = LEVELS.find((entry) => entry.level === level) ?? LEVELS[1]!;
   return (
     <View
@@ -135,18 +139,28 @@ export function Title({ insets, level, onLevel, opponents, onOpponents, music, o
         </View>
       </View>
 
-      <View style={styles.help}>
-        <Text style={styles.helpTitle}>How to play</Text>
-        {HOW_TO_PLAY.map((line, at) => (
-          <View key={at} style={styles.helpRow}>
-            <Text style={styles.helpNumber}>{at + 1}</Text>
-            <Text style={styles.helpLine}>{line}</Text>
-          </View>
-        ))}
+      <View style={[styles.help, side === 'daily' && styles.helpTall]}>
+        <View style={styles.tabs} accessibilityRole="tablist">
+          <Tab testID="side-help" label="How to play" on={side === 'help'} onPress={() => setSide('help')} />
+          <Tab testID="side-daily" label="Daily battle" on={side === 'daily'} onPress={() => setSide('daily')} />
+        </View>
+        {side === 'daily' ? (
+          <DailyPanel {...daily} />
+        ) : (
+          HOW_TO_PLAY.map((line, at) => (
+            <View key={at} style={styles.helpRow}>
+              <Text style={styles.helpNumber}>{at + 1}</Text>
+              <Text style={styles.helpLine}>{line}</Text>
+            </View>
+          ))
+        )}
       </View>
     </View>
   );
 }
+
+/** What became of a win in the daily battle: `none` when it was not for the leaderboards. */
+export type Sent = 'none' | 'sending' | 'failed' | { rank: number | null };
 
 export interface ResultProps {
   insets: Insets;
@@ -154,9 +168,18 @@ export interface ResultProps {
   ticks: number;
   stats: PlayerStats;
   onAgain: () => void;
+  /** Null after a match that was not a daily battle. */
+  daily: { day: string; sent: Sent; refresh: number; onSend: () => void } | null;
 }
 
-export function Result({ insets, won, ticks, stats, onAgain }: ResultProps) {
+function sentText(sent: Sent): string {
+  if (sent === 'none') return 'This win is not on the list. It needs a player name and a connection at the start.';
+  if (sent === 'sending') return 'Sending your win';
+  if (sent === 'failed') return 'Your win was not sent. The game keeps it and tries again later.';
+  return sent.rank === null ? 'Your win was sent.' : `You are number ${sent.rank} in this daily battle.`;
+}
+
+export function Result({ insets, won, ticks, stats, onAgain, daily }: ResultProps) {
   const seconds = Math.floor(ticks / TICK_RATE);
   const figures: Array<[string, string]> = [
     ['Time', `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`],
@@ -166,23 +189,42 @@ export function Result({ insets, won, ticks, stats, onAgain }: ResultProps) {
     ['Defeated', String(stats.kills)],
     ['Lost', String(stats.lost)],
   ];
-  return (
-    <View style={[styles.overlay, styles.result, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
+  const edges = { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 };
+  const result = (
+    <>
       <Text style={styles.title} testID="result">
         {won ? 'Victory' : 'Defeat'}
       </Text>
       <Text style={styles.tagline}>{won ? 'No rival hold is left standing.' : 'Your hold has fallen.'}</Text>
-      <View style={styles.figures}>
+      {daily && won ? (
+        <Text style={styles.sent} testID="daily-sent">
+          {sentText(daily.sent)}
+        </Text>
+      ) : null}
+      <View style={[styles.figures, daily && styles.figuresNarrow]}>
         {figures.map(([label, value]) => (
-          <View key={label} style={styles.figure}>
+          <View key={label} style={[styles.figure, daily && styles.figureNarrow]}>
             <Text style={styles.figureValue}>{value}</Text>
             <Text style={styles.figureLabel}>{label}</Text>
           </View>
         ))}
       </View>
-      <Pressable testID="again" accessibilityRole="button" onPress={onAgain} style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
-        <Text style={styles.buttonLabel}>Play again</Text>
-      </Pressable>
+      <View style={styles.after}>
+        <Pressable testID="again" accessibilityRole="button" onPress={onAgain} style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
+          <Text style={styles.buttonLabel}>Play again</Text>
+        </Pressable>
+        {daily?.sent === 'failed' ? <Small testID="daily-send" label="Send again" onPress={daily.onSend} /> : null}
+      </View>
+    </>
+  );
+  if (!daily) return <View style={[styles.overlay, styles.result, edges]}>{result}</View>;
+  return (
+    <View style={[styles.overlay, edges, { paddingLeft: insets.left + 28, paddingRight: insets.right + 28 }]}>
+      <View style={[styles.column, styles.result]}>{result}</View>
+      <View style={[styles.help, styles.helpTall]}>
+        <Text style={styles.helpTitle}>{dayName(daily.day)}</Text>
+        <DailyLists day={daily.day} refresh={daily.refresh} />
+      </View>
     </View>
   );
 }
@@ -299,6 +341,21 @@ const styles = StyleSheet.create({
     color: INK,
     fontWeight: '800',
   },
+  sent: {
+    color: AMBER,
+    fontSize: 14,
+    lineHeight: 18,
+    fontWeight: '700',
+  },
+  after: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  tabs: {
+    flexDirection: 'row',
+    gap: 18,
+  },
   help: {
     flex: 1,
     padding: 14,
@@ -307,6 +364,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: EDGE,
     backgroundColor: PANEL,
+  },
+  // As high as the screen allows: the list in it scrolls.
+  helpTall: {
+    alignSelf: 'stretch',
   },
   helpTitle: {
     color: AMBER,
@@ -346,6 +407,18 @@ const styles = StyleSheet.create({
   figure: {
     alignItems: 'center',
     gap: 2,
+  },
+  // Two rows of three, beside the lists of the daily battle.
+  figuresNarrow: {
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 0,
+    rowGap: 8,
+    marginVertical: 4,
+    paddingHorizontal: 6,
+  },
+  figureNarrow: {
+    width: '33%',
   },
   figureValue: {
     color: INK,

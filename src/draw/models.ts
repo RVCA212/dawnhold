@@ -316,40 +316,63 @@ function rider(motion: Motion, t: number): Solid[] {
   return solids;
 }
 
-/** A ram that hangs under a roof on four wheels. */
+/** How far in front of its middle the mouth of a cannon is, how high it is, and how far a shot throws the cannon back, in tiles. */
+export const MUZZLE = 0.68;
+export const MUZZLE_HEIGHT = 0.55;
+export const RECOIL = 0.24;
+
+/** A cannon on two wheels, and the gunner who looks after it. A shot throws the cannon back; then it is rolled forward again. */
 function breaker(motion: Motion, t: number): Solid[] {
-  const roll = motion === 'walk' ? (t * Math.PI) / 2 : 0;
-  const push = motion === 'act' ? along([[0, 0.15], [0.25, 0], [0.6, -0.03], [0.88, -0.2], [1, 0.15]], t) : 0;
+  const firing = motion === 'act';
+  const back = firing ? along([[0, RECOIL], [0.08, RECOIL], [0.45, 0], [1, 0]], t) : 0;
+  const wheel = 0.25;
+  // On the march the wheels make half a turn with every two steps of the gunner.
+  const roll = motion === 'walk' ? t * Math.PI : -back / wheel;
+  const at = (x: number, y: number, z: number): Vec => [x - back, y, z];
   const solids: Solid[] = [];
   for (const side of [1, -1]) {
-    for (const x of [-0.28, 0.27]) {
-      const y = side * 0.28;
-      solids.push(tube('woodDark', [x, y, 0.15], [x, y + side * 0.07, 0.15], 0.15, 0.15, 12), tube('steel', [x, y + side * 0.07, 0.15], [x, y + side * 0.1, 0.15], 0.045, 0.04, 6));
-      // Spokes show that the wheel turns.
-      for (const spoke of [roll, roll + Math.PI / 2]) {
-        const dx = Math.cos(spoke) * 0.12;
-        const dz = -Math.sin(spoke) * 0.12;
-        solids.push(small(tube('woodLight', [x - dx, y + side * 0.075, 0.15 - dz], [x + dx, y + side * 0.075, 0.15 + dz], 0.016, 0.016, 4)));
-      }
+    const y = side * 0.2;
+    solids.push(
+      tube('woodDark', at(0, y, wheel), at(0, y + side * 0.06, wheel), wheel, wheel, 14),
+      small(tube('wood', at(0, y + side * 0.06, wheel), at(0, y + side * 0.065, wheel), wheel * 0.78, wheel * 0.78, 14)),
+      tube('gold', at(0, y + side * 0.06, wheel), at(0, y + side * 0.1, wheel), 0.055, 0.045, 7),
+    );
+    for (const spoke of [roll, roll + Math.PI / 2]) {
+      const dx = Math.cos(spoke) * wheel * 0.8;
+      const dz = -Math.sin(spoke) * wheel * 0.8;
+      solids.push(small(tube('woodLight', at(-dx, y + side * 0.07, wheel - dz), at(dx, y + side * 0.07, wheel + dz), 0.02, 0.02, 4)));
     }
-    solids.push(bar('wood', [-0.44, side * 0.22, 0.24], [0.42, side * 0.22, 0.24], 0.08, 0.09));
-    for (const x of [-0.38, 0.36]) solids.push(tube('wood', [x, side * 0.22, 0.26], [x, side * 0.02, 0.72], 0.035, 0.035, 5));
-    // One half of the roof in four strips: hides in the clan's two colors.
-    for (let strip = 0; strip < 4; strip += 1) {
-      const x = -0.33 + strip * 0.215;
-      solids.push(bar(strip % 2 === 0 ? 'main' : 'dark', [x, side * 0.34, 0.42], [x, side * 0.01, 0.78], 0.215, 0.035));
-    }
+    // The carriage: two beams from the axle to the ground behind it.
+    solids.push(bar('wood', at(0.14, side * 0.11, 0.33), at(-0.62, side * 0.07, 0.07), 0.055, 0.12));
   }
-  const log = (x: number): Vec => [x + push, 0, 0.34];
+  // The barrel, in parts from the back to the mouth, with bands in the clan's color.
+  const barrel = (distance: number): Vec => at(distance, 0, 0.44 + distance * 0.16);
   solids.push(
-    tube('woodLight', log(-0.42), log(0), 0.075, 0.075, 8),
-    tube('woodLight', log(0), log(0.46), 0.075, 0.075, 8),
-    tube('iron', log(0.4), log(0.46), 0.095, 0.095, 8),
-    tube('steel', log(0.46), log(0.62), 0.115, 0.075, 8),
-    tube('woodLight', [-0.46, 0, 0.79], [0.44, 0, 0.79], 0.035, 0.035, 6),
-    tube('woodLight', [-0.4, 0, 0.8], [-0.4, 0, 1.12], 0.02, 0.02, 4),
-    bar('light', [-0.4, 0, 1.04], [-0.64, 0, 1.04], 0.015, 0.14),
+    ball('iron', barrel(-0.35), 0.06, 0.06, 0.06, 6, 4),
+    tube('iron', barrel(-0.3), barrel(-0.02), 0.145, 0.13, 10),
+    tube('iron', barrel(-0.02), barrel(0.32), 0.13, 0.105, 10),
+    tube('iron', barrel(0.32), barrel(0.6), 0.105, 0.09, 10),
+    tube('main', barrel(-0.3), barrel(-0.23), 0.16, 0.16, 10),
+    tube('main', barrel(-0.02), barrel(0.05), 0.148, 0.146, 10),
+    tube('main', barrel(0.3), barrel(0.35), 0.122, 0.12, 10),
+    tube('gold', barrel(0.6), barrel(MUZZLE), 0.12, 0.125, 10),
+    { ...small(tube('night', barrel(MUZZLE), barrel(MUZZLE + 0.005), 0.08, 0.08, 10)), nearer: 0.05 },
   );
+
+  // The gunner stands beside the tail, and holds a burning match on a stick to the cannon when it fires.
+  const lowered = firing ? along([[0, 1], [0.12, 0], [0.82, 0], [0.97, 1], [1, 1]], t) : 0;
+  const stance = stanceOf(motion, t, 0.05 * lowered);
+  const { bob, lean } = stance;
+  const right: Vec = [0.15 + 0.04 * lowered, 0.12, 0.38 + 0.08 * lowered + bob];
+  const left: Vec = motion === 'walk' ? [0.16, -0.18, 0.36 + bob] : [0.04, -0.2, 0.29 + bob];
+  const tip: Vec = [right[0] + 0.05 + 0.13 * lowered, right[1] - 0.26 * lowered, right[2] + 0.36 - 0.24 * lowered];
+  const gunner = [
+    ...person(stance, right, left, 'dark'),
+    ...helmet(lean * 1.4 + 0.01, 0.64 + bob),
+    tube('woodLight', right, tip, 0.018, 0.018, 4),
+    ball('fire', tip, 0.035, 0.035, 0.04, 6, 4),
+  ];
+  for (const solid of gunner) solids.push({ ...solid, corners: solid.corners.map(([x, y, z]): Vec => [x - 0.5, y + 0.36, z]) });
   return solids;
 }
 

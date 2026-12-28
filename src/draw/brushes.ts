@@ -118,6 +118,10 @@ export interface Brushes {
   /** A swing of a weapon, a flying arrow, a tower's shot. */
   slash: SkPaint;
   arrow: SkPaint;
+  /** A cannonball, and the fire where it leaves the cannon and where it lands. */
+  ball: SkPaint;
+  blast: SkPaint;
+  blastCore: SkPaint;
   /** The ring where an order was given, and where something fell. */
   ping: SkPaint;
   dust: SkPaint;
@@ -159,6 +163,9 @@ export function createBrushes(): Brushes {
     ringEnemy: stroke('rgba(240, 85, 75, 0.9)', 0.06),
     slash: stroke('rgba(255, 255, 255, 0.85)', 0.07),
     arrow: stroke('#F6EBC9', 0.05),
+    ball: fill('#17191E'),
+    blast: fill(COLORS.fire),
+    blastCore: fill(COLORS.fireLight),
     ping: stroke('rgba(255, 255, 255, 0.9)', 0.06),
     dust: fill('rgba(214, 196, 160, 0.7)'),
     ghostGood: fill('rgba(107, 221, 122, 0.4)'),

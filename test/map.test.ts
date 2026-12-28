@@ -50,6 +50,15 @@ describe('the map generator', () => {
     expect(count(GRASS)).toBeGreaterThan(terrain.length * 0.5);
   });
 
+  it.each([2, 3, 4])('can start the first player in every corner, with the second across (%i clans)', (clans) => {
+    const corners = [0, 1, 2, 3].map((corner) => {
+      const { size, bases } = generateMap(7, 64, clans, corner);
+      expect(bases[1]).toEqual({ x: size - 1 - bases[0].x, y: size - 1 - bases[0].y });
+      return `${bases[0].x < size / 2} ${bases[0].y < size / 2}`;
+    });
+    expect(new Set(corners).size).toBe(4);
+  });
+
   it('makes smaller maps too', () => {
     const { size, terrain } = generateMap(5, 32);
     expect(size).toBe(32);

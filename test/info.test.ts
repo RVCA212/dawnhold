@@ -83,7 +83,9 @@ describe('what the popup says', () => {
   it('counts the upgrades the player has', () => {
     expect(valueOf(unitInfo(START, 'warden'), 'Damage to riders')).toBe('10.5');
     expect(valueOf(unitInfo({ era: 1, techs: ['blades1'] }, 'warden'), 'Damage to riders')).toBe('14');
-    expect(valueOf(unitInfo(START, 'breaker'), 'Damage to buildings')).toBe('45');
+    expect(valueOf(unitInfo(START, 'breaker'), 'Damage to buildings')).toBe('160');
+    expect(valueOf(unitInfo(START, 'breaker'), 'Damage around the hit')).toBe('20');
+    expect(valueOf(unitInfo(START, 'breaker'), 'Reach')).toBe('8 tiles');
   });
 
   it('shows what an upgrade changes, and nothing it leaves alone', () => {

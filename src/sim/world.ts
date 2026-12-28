@@ -7,7 +7,7 @@
  */
 import {
   BUILDINGS,
-  MAX_POP,
+  HOLD,
   START_RESOURCES,
   START_SETTLERS,
   TRADE,
@@ -40,10 +40,18 @@ export type Order =
   /**
    * Walk to a point. With `attack`, fight whatever comes into view on the way.
    * `flag` is the point the whole group was sent to; each unit has its own spot
-   * around it. Missing in matches saved before there were flags.
+   * around it. Missing in matches saved before there were flags. With `hunt`,
+   * the group searches the land around the flag when it gets there.
    */
-  | { kind: 'move'; x: number; y: number; attack: boolean; flag?: Point }
-  | { kind: 'attack'; targetId: number }
+  | { kind: 'move'; x: number; y: number; attack: boolean; flag?: Point; hunt?: boolean }
+  /** Fight one enemy. `then` is what comes after that; without it, nothing. */
+  | { kind: 'attack'; targetId: number; then?: Order }
+  /**
+   * Search the land around (x, y) for enemies, and fight all that are found:
+   * the group walks from lookout to lookout, `leg` being the next one. When it
+   * has seen everything, each unit stands guard at its own `spot`.
+   */
+  | { kind: 'hunt'; x: number; y: number; spot: Point; leg: number }
   /**
    * Bring in a resource, again and again: walk to the source (`go`), take from
    * it (`work`), carry the load to a drop-off (`return`). The source is a
@@ -52,7 +60,9 @@ export type Order =
    */
   | { kind: 'gather'; resource: Resource; tile: number; fieldId: number; phase: 'go' | 'work' | 'return' }
   /** Build or repair a building. */
-  | { kind: 'build'; buildingId: number };
+  | { kind: 'build'; buildingId: number }
+  /** Hide in the hold. `resume` is what the settler goes back to when it is let out. */
+  | { kind: 'shelter'; buildingId: number; resume: Order };
 
 export interface Unit {
   id: number;
@@ -64,11 +74,16 @@ export interface Unit {
   px: number;
   py: number;
   hp: number;
+  /** Its full health: more than usual for a fighter from a barracks of level 3. */
+  maxHp: number;
   /** The direction it looks in, in radians. */
   facing: number;
   order: Order;
   /** The enemy it is fighting right now, or 0. */
   targetId: number;
+  /** An enemy it found no way to, or 0. Until the tick `avoidUntil` it does not pick that one again by itself. */
+  avoidId: number;
+  avoidUntil: number;
   /** Where a fighter without orders stands guard; it returns here after a chase. */
   homeX: number;
   homeY: number;
@@ -119,10 +134,12 @@ export interface Building {
   /** Where new units walk to, or -1 for nowhere. */
   rallyX: number;
   rallyY: number;
-  /** Ticks until a watchtower can shoot again. */
+  /** Ticks until a watchtower or a hold can shoot again. */
   cooldown: number;
   /** The settlers sent to work this field or mine. Some may have left since: ask `fieldWorkers`. */
   workerIds: number[];
+  /** The settlers who hide in this hold. While they are inside, they are not in `World.units`. */
+  sheltered: Unit[];
 }
 
 export interface PlayerStats {
@@ -143,7 +160,7 @@ export interface Player {
   popCap: number;
   /** Multiplier on gathering; the computer opponent's level changes it. */
   gatherBonus: number;
-  /** When and where something of this player's was last hit. */
+  /** When something of this player's was last hit, and where the attacker was. */
   lastAttackedTick: number;
   lastAttackedX: number;
   lastAttackedY: number;
@@ -158,7 +175,7 @@ export type GameEvent =
   /** A building has reached its next level. */
   | { type: 'upgraded'; owner: PlayerId; building: BuildingType; id: number; level: number }
   | { type: 'era'; owner: PlayerId; era: number }
-  | { type: 'strike'; owner: PlayerId; ranged: boolean; x0: number; y0: number; x1: number; y1: number }
+  | { type: 'strike'; owner: PlayerId; weapon: 'blade' | 'arrow' | 'cannon'; x0: number; y0: number; x1: number; y1: number }
   | { type: 'death'; owner: PlayerId; building: boolean; x: number; y: number }
   /** `owner` is the player whose unit or building was hit. */
   | { type: 'attacked'; owner: PlayerId; x: number; y: number }
@@ -207,6 +224,8 @@ export interface WorldOptions {
   seed: number;
   /** Left out, the map is as large as the number of players asks for. */
   size?: number;
+  /** The corner the first player starts in, 0 to 3. Left out, it is the south-west. */
+  corner?: number;
   /** Who plays: one entry for each player, two to four. Null for a person, a level for the computer. */
   ai: ReadonlyArray<AiLevel | null>;
 }
@@ -230,7 +249,7 @@ function createPlayer(id: PlayerId): Player {
 /** A new match: the map, a hold for each clan and its first settlers. */
 export function createWorld(options: WorldOptions, createAi: (level: AiLevel) => AiState): World {
   const ids = PLAYER_IDS.slice(0, options.ai.length);
-  const map = generateMap(options.seed, options.size ?? mapSizeFor(ids.length), ids.length);
+  const map = generateMap(options.seed, options.size ?? mapSizeFor(ids.length), ids.length, options.corner);
   const tiles = map.size * map.size;
   const world: World = {
     size: map.size,
@@ -314,9 +333,12 @@ export function addUnit(world: World, owner: PlayerId, type: UnitType, x: number
     px: x,
     py: y,
     hp: UNITS[type].hp,
+    maxHp: UNITS[type].hp,
     facing: owner === 0 ? -Math.PI / 4 : (Math.PI * 3) / 4,
     order: { kind: 'idle' },
     targetId: 0,
+    avoidId: 0,
+    avoidUntil: 0,
     homeX: x,
     homeY: y,
     cooldown: 0,
@@ -357,6 +379,7 @@ export function addBuilding(world: World, owner: PlayerId, type: BuildingType, t
     rallyY: -1,
     cooldown: 0,
     workerIds: [],
+    sheltered: [],
   };
   world.buildings.push(building);
   world.buildingsById.set(building.id, building);
@@ -411,6 +434,14 @@ export function isComplete(building: Building): boolean {
 /** Full health of a building at the level it has. */
 export function maxHp(building: Building): number {
   return buildingHp(building.type, building.level);
+}
+
+/** How many arrows a building shoots at once; 0 when it does not shoot. A hold needs settlers inside for that. */
+export function arrowsOf(building: Building): number {
+  if (!isComplete(building)) return 0;
+  if (building.type === 'watchtower') return 1;
+  if (building.type !== 'hold') return 0;
+  return Math.min(HOLD.arrows[building.level - 1]!, Math.ceil(building.sheltered.length / HOLD.crew));
 }
 
 /** The settlers who work a field or a mine, or are building it to work it next. */
@@ -546,6 +577,12 @@ export function standing(world: World): PlayerId[] {
   return PLAYER_IDS.filter((id) => world.buildings.some((building) => building.owner === id && building.type === 'hold'));
 }
 
+/** The most people a clan can have, however many huts it builds. */
+export function popLimit(world: World, id: PlayerId): number {
+  const hold = world.buildings.find((building) => building.owner === id && building.type === 'hold');
+  return HOLD.popLimit[(hold?.level ?? 1) - 1]!;
+}
+
 /** Brings `pop` and `popCap` of all players up to date. */
 export function countPopulation(world: World): void {
   for (const player of world.players) {
@@ -556,9 +593,10 @@ export function countPopulation(world: World): void {
     if (unit.hp > 0) world.players[unit.owner].pop += UNITS[unit.type].pop;
   }
   for (const building of world.buildings) {
+    for (const unit of building.sheltered) world.players[unit.owner].pop += UNITS[unit.type].pop;
     if (isComplete(building) && building.hp > 0) world.players[building.owner].popCap += BUILDINGS[building.type].pop;
   }
-  for (const player of world.players) player.popCap = Math.min(MAX_POP, player.popCap);
+  for (const player of world.players) player.popCap = Math.min(popLimit(world, player.id), player.popCap);
 }
 
 /** Room that units in training will take up once they are ready. */

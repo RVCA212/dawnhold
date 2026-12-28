@@ -1,6 +1,6 @@
 {
   "name": "dawnhold",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "private": true,
   "description": "Wylnn game: a real-time strategy game drawn with Skia. Gather, build, grow through four eras and take the rival hold.",
   "license": "MIT",

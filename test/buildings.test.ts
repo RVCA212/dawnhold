@@ -91,8 +91,13 @@ describe('the buildings', () => {
     expect(look(0)).toBe(look(BUILDINGS[type].era));
   });
 
-  it.each(['field', 'watchtower'] as const)('gives the %s another look at every level', (type) => {
-    const look = (level: number) => JSON.stringify(layOut(buildingModel(type, 1, level).blocks, paint).shapes);
+  it.each([
+    ['field', 1],
+    ['watchtower', 1],
+    ['hold', LAST_ERA],
+    ['musterYard', LAST_ERA],
+  ] as const)('gives the %s another look at every level', (type, era) => {
+    const look = (level: number) => JSON.stringify(layOut(buildingModel(type, era, level).blocks, paint).shapes);
     expect(look(2)).not.toBe(look(1));
     expect(look(3)).not.toBe(look(2));
   });

@@ -410,14 +410,27 @@ function horse(model: Model, x: number, y: number): void {
   );
 }
 
+/** A gallery of wood that hangs around the top of a keep, with slits for those who shoot from it. `trim` is the strip along its foot. */
+function gallery(model: Model, x0: number, y0: number, x1: number, y1: number, z: number, trim: Material): void {
+  const height = 0.32;
+  const wall = box('wood', [x0, y0, z], [x1, y1, z + height], 'woodDark');
+  for (const side of SIDES) {
+    const length = side === 'south' ? x1 - x0 : y1 - y0;
+    dress(wall, side, 'plank', length, height);
+    patch(wall, side, trim, 0, 0, length, 0.07);
+    for (let at = 1; at < 5; at += 1) slit(wall, side, (length * at) / 5, 0.12, 0.14);
+  }
+  model.blocks.push(wall);
+}
+
 // ---------------------------------------------------------------------------
 // The buildings
 
 type Maker = (model: Model, era: number, level: number) => void;
 
 const MAKERS: Record<BuildingType, Maker> = {
-  /** The heart of the clan: a hall of logs at first, a castle with a beacon at last. */
-  hold(model, era) {
+  /** The heart of the clan: a hall of logs at first, a castle with a beacon at last. Level 2 gives its keep a gallery to shoot from, level 3 a high turret and fires at the gate. */
+  hold(model, era, level) {
     const style = STYLES[era]!;
     if (era === 0) {
       // A long hall under a steep roof of straw, with a fire before its door.
@@ -471,6 +484,7 @@ const MAKERS: Record<BuildingType, Maker> = {
         slit(keep, side, 0.62, 1.6);
         patch(keep, side, 'stone', -0.03, 1.86, side === 'south' ? 1.33 : 1.23, 2.0, { tone: 0.84 });
       }
+      if (level > 1) gallery(model, 0.72, 0.17, 2.28, 1.63, 1.66, 'main');
       battlements(model, 'stone', 0.82, 0.27, 2.18, 1.53, 2.0);
       model.blocks.push(box('stoneDark', [0.95, 0.4, 2.0], [2.05, 1.4, 2.03]));
       brazier(model, 1.5, 0.9, 2.03, 1.2);
@@ -505,9 +519,22 @@ const MAKERS: Record<BuildingType, Maker> = {
       opening(keep, side, 0.66, 0.55, 0.16, 0.26, true);
       patch(keep, side, 'ashlar', -0.03, 1.1, 1.07, 1.25, { tone: 0.84 });
     }
+    if (level > 1) gallery(model, 0.85, 0.77, 2.15, 2.03, 1.9, level === 3 ? 'gold' : 'main');
     battlements(model, 'ashlar', 0.95, 0.87, 2.05, 1.93, 2.25);
     model.blocks.push(box('stoneDark', [1.08, 1.0, 2.25], [1.92, 1.8, 2.28]));
-    brazier(model, 1.5, 1.4, 2.28, 1.7);
+    if (level === 3) {
+      const turret = round('ashlar', 1.24, 1.64, 2.28, 2.72, 0.2, 0.2, 8);
+      hoop(turret, 2.64, 'gold', 0.05);
+      const spire = round('main', 1.24, 1.64, 2.72, 3.12, 0.27, 0, 8);
+      courses(spire, 3, 0, 0.82);
+      model.blocks.push(turret, spire);
+      pennant(model, 1.24, 1.64, 3.04, 3.38);
+      brazier(model, 1.68, 1.2, 2.28, 1.4);
+      brazier(model, 1.08, 2.8, 0, 1);
+      brazier(model, 1.92, 2.8, 0, 1);
+    } else {
+      brazier(model, 1.5, 1.4, 2.28, 1.7);
+    }
     for (const [cx, cy] of [[0.42, 0.42], [2.58, 0.42], [0.42, 2.58], [2.58, 2.58]] as const) roundTower(model, 'ashlar', cx, cy, 0.34, 1.55, 'main', true);
   },
 
@@ -663,8 +690,8 @@ const MAKERS: Record<BuildingType, Maker> = {
     }
   },
 
-  /** Barracks: a yard to train in, behind stakes at first and under a tower later. */
-  musterYard(model, era) {
+  /** Barracks: a yard to train in, behind stakes at first and under a tower later. Level 2 brings more to practice on, level 3 a second tower. */
+  musterYard(model, era, level) {
     const style = STYLES[era]!;
     if (era === 0) {
       palisade(model, 0.15, 0.2, 2.85, 0.2);
@@ -708,6 +735,24 @@ const MAKERS: Record<BuildingType, Maker> = {
     spearRack(model, 1.3, 2.62);
     if (era >= 2) target(model, 2.35, 2.1);
     else dummy(model, 2.3, 2.0);
+    if (level > 1 && era >= 2) {
+      target(model, 1.75, 1.8);
+      dummy(model, 1.25, 2.1);
+      spearRack(model, 0.4, 2.5);
+    }
+    if (level === 3 && era >= 2) {
+      // It stands on the east end of the hall, with shields of gold on it.
+      const turret = walls(model, style.strong, 2.12, 0.42, 0.8, 2.74, 1.2, 1.75);
+      for (const side of SIDES) {
+        const middle = side === 'south' ? 0.31 : 0.39;
+        slit(turret, side, middle - 0.2, 0.62);
+        slit(turret, side, middle + 0.2, 0.62);
+        patch(turret, side, 'gold', middle - 0.1, 0.56, middle + 0.1, 0.8);
+        patch(turret, side, 'main', middle - 0.07, 0.59, middle + 0.07, 0.77);
+      }
+      battlements(model, WALL[style.strong], 2.09, 0.39, 2.77, 1.23, 1.75);
+      pennant(model, 2.43, 0.8, 1.75, 2.45);
+    }
     if (era === 3) {
       // A low wall with a gate around the yard.
       for (const [x0, y0, x1, y1] of [[0.12, 2.76, 1.05, 2.88], [1.95, 2.76, 2.88, 2.88], [2.76, 1.5, 2.88, 2.76]] as const) {
@@ -852,7 +897,7 @@ const MAKERS: Record<BuildingType, Maker> = {
     model.blocks.push(box('wood', [2.2, 1.66, 0], [2.66, 1.84, 0.14], 'water'));
   },
 
-  /** A yard where rams are built: a shed for the tools, timber, and a ram that is not done yet. */
+  /** A yard where cannons are built: a shed for the tools, timber, cannonballs, and a cannon that is not done yet. */
   siegeWorks(model, era) {
     const style = STYLES[era]!;
     model.blocks.push(ground('cobble', 0.1, 0.1, 2.9, 2.9));
@@ -862,22 +907,18 @@ const MAKERS: Record<BuildingType, Maker> = {
     barrel(model, 1.55, 0.6);
     const top = roof(model, style, 'plank', 0.3, 0.3, 1.9, 1.3, 0.85, 0.56, 'x', 0.14);
     shape(top, 'east', 'main', [0.36, 0.12, 0.64, 0.12, 0.5, 0.38]);
-    // The ram: a log with an iron head that hangs in a frame on wheels.
-    for (const y of [1.78, 2.3]) {
-      model.blocks.push(box('wood', [1.1, y - 0.04, 0.14], [2.5, y + 0.04, 0.24]));
-      for (const x of [1.25, 2.3]) {
-        model.blocks.push(box('timber', [x - 0.04, y - 0.04, 0.24], [x + 0.04, y + 0.04, 0.86]));
-        model.blocks.push(panel('woodDark', Array.from({ length: 10 }, (_, i): Vec => [x + Math.cos((i / 10) * 2 * Math.PI) * 0.15, y + 0.06, 0.15 + Math.sin((i / 10) * 2 * Math.PI) * 0.15])));
-      }
-      model.blocks.push(box('timber', [1.2, y - 0.03, 0.82], [2.36, y + 0.03, 0.9]));
-    }
-    for (const x of [1.25, 2.3]) model.blocks.push(box('timber', [x - 0.03, 1.74, 0.84], [x + 0.03, 2.34, 0.9]));
-    model.blocks.push(box('woodLight', [0.95, 1.97, 0.4], [2.5, 2.11, 0.54]), box('iron', [2.5, 1.94, 0.37], [2.74, 2.14, 0.57], 'steel'));
-    for (const x of [1.25, 2.3]) model.blocks.push(wire('rope', 0.02, [[x, 2.04, 0.84], [x, 2.04, 0.54]]));
+    // The cannon: a barrel on a carriage. One wheel is on, and the other one leans against the shed.
+    const disc = (x: number, y: number, r: number): Vec[] => Array.from({ length: 12 }, (_, i): Vec => [x + Math.cos((i / 12) * 2 * Math.PI) * r, y, r + Math.sin((i / 12) * 2 * Math.PI) * r]);
+    for (const y of [1.9, 2.24]) model.blocks.push(box('wood', [1.02, y - 0.05, 0.2], [2.1, y + 0.05, 0.36], 'woodLight'));
+    model.blocks.push(box('timber', [1.1, 1.82, 0], [1.24, 2.32, 0.2]), box('timber', [1.82, 1.7, 0.2], [1.92, 2.4, 0.3]));
+    model.blocks.push(box('iron', [1.12, 1.94, 0.38], [1.7, 2.2, 0.64]), box('iron', [1.7, 1.97, 0.41], [2.6, 2.17, 0.61]));
+    model.blocks.push(box('main', [1.2, 1.92, 0.36], [1.28, 2.22, 0.66]), box('main', [1.68, 1.92, 0.36], [1.76, 2.22, 0.66]), box('gold', [2.6, 1.94, 0.38], [2.7, 2.2, 0.64]));
+    model.blocks.push(panel('woodDark', disc(1.87, 2.42, 0.3)), panel('woodLight', disc(1.87, 2.43, 0.3).map(([x, y, z]): Vec => [1.87 + (x - 1.87) * 0.75, y, 0.3 + (z - 0.3) * 0.75])));
+    model.blocks.push(panel('woodDark', disc(1.05, 1.42, 0.3)), panel('woodLight', disc(1.05, 1.43, 0.3).map(([x, y, z]): Vec => [1.05 + (x - 1.05) * 0.75, y, 0.3 + (z - 0.3) * 0.75])));
     // Timber to work with.
     for (const [y, z] of [[1.7, 0], [1.84, 0], [1.77, 0.11]] as const) model.blocks.push(box('woodLight', [0.25, y, z], [0.95, y + 0.12, z + 0.11], 'woodLight'));
     crate(model, 0.35, 2.45, 0.24);
-    for (const [x, y, r] of [[2.3, 0.6, 0.1], [2.5, 0.72, 0.1], [2.38, 0.84, 0.1], [2.42, 0.7, 0.09]] as const) model.blocks.push(round('rock', x, y, r === 0.09 ? 0.14 : 0, (r === 0.09 ? 0.14 : 0) + r * 1.5, r, r * 0.5, 6, 'rockLight'));
+    for (const [x, y, r] of [[2.3, 0.6, 0.1], [2.5, 0.72, 0.1], [2.38, 0.84, 0.1], [2.42, 0.7, 0.09]] as const) model.blocks.push(round('iron', x, y, r === 0.09 ? 0.14 : 0, (r === 0.09 ? 0.14 : 0) + r * 1.5, r, r * 0.5, 6, 'steel'));
     standard(model, 2.6, 2.62, 1.2);
   },
 };

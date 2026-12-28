@@ -5,7 +5,7 @@
  * been worked on are listed with what they have left, so a saved match is a
  * small part of the 1 MB a game may keep.
  */
-import { TRADE, type Resource } from './defs';
+import { TRADE, UNITS, type Resource } from './defs';
 import { fullAmount } from './map';
 import { PLAYER_IDS, index, type Building, type PerPlayer, type Player, type Unit, type World } from './world';
 import type { AiState } from './ai';
@@ -135,6 +135,13 @@ export function loadMatch(data: unknown): { world: World; explored: Uint8Array }
     for (const unit of world.units) {
       if (typeof unit.x !== 'number' || typeof unit.y !== 'number' || !unit.order) return null;
       unit.path = null;
+      // Matches saved before fighters gave up on enemies they cannot get to.
+      unit.avoidId ??= 0;
+      unit.avoidUntil ??= 0;
+      // Matches saved when cannons were still siege rams, which had more health.
+      // They, and all from before a barracks had levels, have the usual full health.
+      unit.maxHp ??= UNITS[unit.type].hp;
+      unit.hp = Math.min(unit.hp, unit.maxHp);
     }
     for (const building of world.buildings) {
       if (building.tx < 0 || building.ty < 0 || building.tx >= saved.size || building.ty >= saved.size) return null;
@@ -143,6 +150,9 @@ export function loadMatch(data: unknown): { world: World; explored: Uint8Array }
       building.level ??= 1;
       building.workerIds ??= old.workerId ? [old.workerId] : [];
       delete old.workerId;
+      // Matches saved before settlers could hide in the hold.
+      building.sheltered ??= [];
+      for (const unit of building.sheltered) unit.maxHp ??= UNITS[unit.type].hp;
     }
     index(world);
     return { world, explored };
